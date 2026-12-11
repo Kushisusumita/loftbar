@@ -73,11 +73,12 @@ Prefer no installer? Download `loftbar.exe` from the same page, put it in a fold
 can write to (for example `Documents\Loftbar`) and run it. To remove such a copy, quit it and delete the
 file. In both cases your settings live in `%LOCALAPPDATA%\Loftbar` and stay until you delete them.
 
-To have Loftbar start with Windows: **Settings → Behavior → Start with Windows**.
+To have Loftbar start with Windows: **Settings → General → Start with Windows**.
 
 Windows SmartScreen may warn about a program it has not seen before; choose **More info → Run anyway**.
-The files are not signed with a code-signing certificate. GitHub shows the SHA-256 of every file on the
-release page, if you want to be sure of what you downloaded.
+The files are not signed with a code-signing certificate yet (see the
+[code signing policy](#code-signing-policy)). GitHub shows the SHA-256 of every file on the release
+page, if you want to be sure of what you downloaded.
 
 > Lost the panel? Start `loftbar.exe` again: the copy that is already running opens its settings.
 
@@ -151,6 +152,35 @@ cargo test --workspace
 ```powershell
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). The project has applied for it; until the application is
+approved, the files of a release carry no code-signing signature.
+
+Every release is built by GitHub Actions from the tagged commit of this repository, and only after
+formatting, lints and the whole test suite have passed on that commit. Nothing built anywhere else is
+signed or published.
+
+- Committers and reviewers: [Kushisusumita](https://github.com/Kushisusumita)
+- Approvers: [Kushisusumita](https://github.com/Kushisusumita)
+- Privacy policy: [Privacy](#privacy)
+
+## Privacy
+
+Loftbar collects nothing about you, your files or how you use it, and has nowhere to send it: there are
+no accounts, no telemetry and no crash reports. Your settings stay on your computer.
+
+It contacts the network in two cases, both over HTTPS:
+
+- **Updates.** Once a day it asks GitHub whether there is a newer release and, if you agree or have
+  switched on automatic updates, downloads it. The requests carry nothing but what any download carries.
+  **Settings → About → Check for updates once a day** switches this off.
+- **Fonts.** Only when you ask for a font from Google Fonts, it is fetched from Google's servers, once.
+
+Beyond that, this program will not transfer any information to other networked systems unless
+specifically requested by the user or the person installing or operating it.
 
 ## Disclaimer
 
