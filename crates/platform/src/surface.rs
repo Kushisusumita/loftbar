@@ -256,7 +256,7 @@ impl Surface {
                     self.renderer.stay(&self.gfx)?;
                     self.scene = Some(scene);
                     // Whatever was clicked to call it back has come to the front since.
-                    self.window.show(self.takes_focus());
+                    self.window.show(self.takes_focus() && frame.scene.edit.is_none());
                 }
                 None => self.visible = false,
             }
@@ -291,8 +291,10 @@ impl Surface {
             self.window.show(self.takes_focus());
             self.visible = true;
         } else if self.kind == SurfaceKind::Menu {
-            // Called again from a window that has just been clicked, and so raised.
-            self.window.show(true);
+            // Called again from a window that has just been clicked, and so raised. A
+            // field that is typed into lies over it and has the keyboard: taking the
+            // keyboard back would end the typing at the first letter.
+            self.window.show(frame.scene.edit.is_none());
         } else if matches!(self.kind, SurfaceKind::Passive | SurfaceKind::Said) {
             // A tooltip or a toast that says something new goes back over whatever has
             // come to lie on top of it since it was first shown.
