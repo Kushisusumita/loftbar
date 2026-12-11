@@ -1,0 +1,12 @@
+# Windows-only hardening for every artifact of the workspace.
+#  crt-static            no VC++ runtime DLL to plant or to miss on a clean machine
+#  control-flow-guard    indirect calls are checked against the valid-target bitmap
+#  /DEPENDENTLOADFLAG    static imports resolve from System32 only (no DLL planting next to the exe)
+#  /CETCOMPAT            opt in to hardware shadow stacks where the CPU has them
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-C", "target-feature=+crt-static",
+    "-C", "control-flow-guard=yes",
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+    "-C", "link-arg=/CETCOMPAT",
+]

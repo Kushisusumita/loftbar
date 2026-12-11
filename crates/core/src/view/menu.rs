@@ -1,0 +1,470 @@
+//! The pop-up menu, and the two pickers that open in its place: icons and colours.
+
+use crate::color::{Hsv, Rgba, parse_color};
+use crate::geom::{Point, Rect, Size};
+use crate::icons::Icon;
+use crate::menu::{MenuItem, menu_items, menu_title};
+use crate::scene::{BODY, Builder, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure};
+use crate::state::{Anchor, AppState, IconFor, MenuKind, Surface, same_path};
+use crate::target::Target;
+use crate::view::{Frame, SCROLL_STRIP, scroll_bar};
+
+const WIDTH: f32 = 236.0;
+const PAD: f32 = 6.0;
+const ITEM_H: f32 = 36.0;
+const RULE_H: f32 = 13.0;
+const TITLE_H: f32 = 30.0;
+const MAX_H: f32 = 352.0;
+/// Menus stay this far from the screen edges.
+const EDGE: f32 = 4.0;
+
+const ICON_COLUMNS: usize = 10;
+const ICON_CELL: f32 = 36.0;
+/// About eleven rows; the rest of the set is a turn of the wheel away.
+const ICONS_MAX_H: f32 = 440.0;
+
+/// The colour picker: the square, the row with the line of hues under it.
+const PICKER_W: f32 = 232.0;
+/// The field for a link to a font.
+const LINK_W: f32 = 300.0;
+const SPOT_H: f32 = 148.0;
+const HUE_ROW: f32 = 28.0;
+const HUE_LINE: f32 = 12.0;
+const KNOB: f32 = 16.0;
+const FIELD_H: f32 = 36.0;
+const HINT_H: f32 = 22.0;
+
+/// Every hue in turn, for the line the hue is chosen on.
+fn hues() -> Vec<(f32, Rgba)> {
+    (0..=6).map(|step| (step as f32 / 6.0, Hsv { h: step as f32 * 60.0, s: 1.0, v: 1.0 }.color())).collect()
+}
+
+enum Body {
+    Items(Vec<MenuItem>),
+    /// What the thing wears now, to mark it in the grid: an icon, or one of the user's
+    /// own pictures.
+    Icons(Icon, Option<String>),
+    Colors,
+    Link,
+}
+
+struct MenuLayout {
+    rect: Rect,
+    body: Body,
+    title: Option<&'static str>,
+    scroll: ScrollInfo,
+    /// The scrolled part: rows or the icon grid.
+    list: Rect,
+}
+
+fn current_icon(s: &AppState, what: &IconFor) -> Icon {
+    match what {
+        IconFor::Tab(id) => s.folder(*id).map_or(Icon::Dir, |f| f.icon),
+        IconFor::Path(path) => s.icon_choices.iter().find(|c| same_path(&c.path, path)).map_or(Icon::Dir, |c| c.icon),
+    }
+}
+
+fn current_picture(s: &AppState, what: &IconFor) -> Option<String> {
+    match what {
+        IconFor::Tab(id) => s.folder(*id).and_then(|f| f.picture.clone()),
+        IconFor::Path(path) => s.icon_choices.iter().find(|c| same_path(&c.path, path)).and_then(|c| c.picture.clone()),
+    }
+}
+
+/// How tall the user's own pictures stand in the picker, with the row that adds one
+/// and the rule under them.
+fn own_pictures_height(s: &AppState) -> f32 {
+    ITEM_H + s.pictures.len().div_ceil(ICON_COLUMNS) as f32 * ICON_CELL + RULE_H
+}
+
+fn layout(s: &AppState) -> Option<MenuLayout> {
+    let menu = s.menu.as_ref()?;
+    let title = menu_title(&menu.kind, s.t());
+    let head = if title.is_some() { TITLE_H } else { 0.0 };
+    // Width, height of the scrolled content, the most the menu may be tall, and what follows the content.
+    let (body, width, content, max_h, tail) = match &menu.kind {
+        MenuKind::Icons(what) => {
+            let rows = Icon::FOLDER.len().div_ceil(ICON_COLUMNS) as f32;
+            let width = ICON_COLUMNS as f32 * ICON_CELL + 2.0 * PAD + SCROLL_STRIP;
+            let body = Body::Icons(current_icon(s, what), current_picture(s, what));
+            (body, width, own_pictures_height(s) + rows * ICON_CELL, ICONS_MAX_H, 0.0)
+        }
+        MenuKind::FontLink { .. } => (Body::Link, LINK_W + 2.0 * (PAD + 6.0), FIELD_H, f32::MAX, 2.0 * HINT_H),
+        MenuKind::Colors { .. } => {
+            let width = PICKER_W + 2.0 * (PAD + 6.0);
+            (Body::Colors, width, SPOT_H + 12.0 + HUE_ROW, f32::MAX, 10.0 + FIELD_H + HINT_H)
+        }
+        _ => {
+            let items = menu_items(s);
+            if items.is_empty() {
+                return None;
+            }
+            let content = items.iter().map(|i| ITEM_H + if i.separated { RULE_H } else { 0.0 }).sum();
+            (Body::Items(items), WIDTH, content, MAX_H, 0.0)
+        }
+    };
+    let chrome = 2.0 * PAD + head + tail;
+    let height = (chrome + content).min(max_h).min(s.screen.h - 2.0 * EDGE);
+    let viewport = (height - chrome).max(0.0);
+
+    let (x, y) = match menu.anchor {
+        Anchor::At(point) => (point.x, point.y),
+        Anchor::Under(rect) => (rect.x, rect.bottom() + EDGE),
+    };
+    let x = x.clamp(EDGE, (s.screen.w - width - EDGE).max(EDGE));
+    let y = y.clamp(EDGE, (s.screen.h - height - EDGE).max(EDGE));
+    Some(MenuLayout {
+        rect: Rect::new(x, y, width, height),
+        body,
+        title,
+        scroll: ScrollInfo { max: (content - viewport).max(0.0), page: viewport },
+        list: Rect::new(PAD, PAD + head, width - 2.0 * PAD, viewport),
+    })
+}
+
+/// The scroll nearest to the menu's own at which the item at `index` is wholly in view.
+pub fn scroll_showing(s: &AppState, index: usize) -> Option<f32> {
+    let l = layout(s)?;
+    let Body::Items(items) = &l.body else { return None };
+    let scroll = s.menu.as_ref().map_or(0.0, |m| m.scroll);
+    let mut top = 0.0;
+    for (at, item) in items.iter().enumerate() {
+        if item.separated {
+            top += RULE_H;
+        }
+        if at == index {
+            let wanted = if top < scroll { top } else { scroll.max(top + ITEM_H - l.list.h) };
+            return Some(wanted.clamp(0.0, l.scroll.max));
+        }
+        top += ITEM_H;
+    }
+    None
+}
+
+pub fn scroll_info(s: &AppState, _measure: &dyn TextMeasure) -> ScrollInfo {
+    layout(s).map(|l| l.scroll).unwrap_or_default()
+}
+
+pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
+    let l = layout(s)?;
+    let pal = s.palette();
+    let size = Size::new(l.rect.w, l.rect.h);
+    let mut b = Builder::new(size, &pal, measure);
+    b.set_scroll(l.scroll);
+    let whole = Rect::new(0.0, 0.0, size.w, size.h);
+    let radius = (pal.radius - 2.0).max(0.0);
+
+    b.set_enter(Enter::Pop);
+    // The same glass as the windows: whatever the user made of those, menus follow.
+    let glass = Paint::Glass { tint: pal.tint.alpha(pal.win_alpha), blur: pal.blur, radius, light: pal.light };
+    b.part(&Target::Menu, whole, glass).glide = true;
+    b.part(&Target::Menu, whole, Paint::Stroke { color: Rgba::WHITE.alpha(0.08), radius, width: 1.0 }).glide = true;
+    if let Some(title) = l.title {
+        b.label(&Target::Menu, Rect::new(PAD + 10.0, PAD, size.w - 2.0 * PAD - 20.0, TITLE_H), title, SMALL, pal.fg2, HAlign::Start);
+    }
+    b.hit(Target::Menu, whole, None);
+
+    let scroll = s.menu.as_ref().map_or(0.0, |m| m.scroll).clamp(0.0, l.scroll.max);
+    match &l.body {
+        Body::Items(items) => rows(&mut b, items, l.list, scroll, s.menu.as_ref().and_then(|m| m.cursor)),
+        Body::Icons(icon, picture) => icon_grid(&mut b, s, *icon, picture.as_deref(), l.list, scroll),
+        Body::Colors => color_picker(&mut b, s, l.list),
+        Body::Link => font_link(&mut b, s, l.list),
+    }
+    // The bar lies over the right edge of the list, where rows keep clear of it.
+    let lane = Rect { w: l.list.w - SCROLL_STRIP, ..l.list };
+    scroll_bar(&mut b, Surface::Menu, lane, scroll, l.scroll);
+    Some(Frame { rect: l.rect, scene: b.finish() })
+}
+
+fn rows(b: &mut Builder, items: &[MenuItem], list: Rect, scroll: f32, cursor: Option<usize>) {
+    let pal = b.pal;
+    let clip = b.clip(list);
+    let mut y = list.y - scroll;
+    for (index, item) in items.iter().enumerate() {
+        if item.separated {
+            let rule = Rect::new(list.x + 8.0, y + 6.0, list.w - 16.0, 1.0);
+            b.begin_group(&Target::Deco(u16::MAX), rule, Some(clip));
+            b.deco(rule, Paint::Fill { color: pal.line, radius: 0.0 });
+            b.end_group();
+            y += RULE_H;
+        }
+        let rect = Rect::new(list.x, y, list.w, ITEM_H);
+        y += ITEM_H;
+        if !rect.intersects(&list) {
+            continue;
+        }
+        let target = Target::MenuItem(index);
+        let ink = if item.danger { pal.danger } else { pal.fg };
+        let fade = if item.enabled { 1.0 } else { 0.4 };
+        b.begin_group(&target, rect, Some(clip));
+        if item.enabled {
+            b.button(&target, rect, pal.control_radius, cursor == Some(index), Some(clip));
+        }
+        b.part(&target, Rect::new(rect.x + 10.0, rect.y + 9.0, 18.0, 18.0), Paint::Icon { icon: item.icon, color: ink, stroke: 1.6 })
+            .opacity = fade;
+        let label_w = rect.w - 48.0 - if item.checked { 26.0 } else { 0.0 };
+        b.part(
+            &target,
+            Rect::new(rect.x + 38.0, rect.y + ((ITEM_H - BODY.line()) / 2.0).round(), label_w, BODY.line()),
+            Paint::Text { text: item.label.clone(), style: BODY, color: ink, align: HAlign::Start, wrap: false },
+        )
+        .opacity = fade;
+        if item.checked {
+            b.part(
+                &target,
+                Rect::new(rect.right() - 26.0, rect.y + 10.0, 16.0, 16.0),
+                Paint::Icon { icon: Icon::Check, color: ink, stroke: 2.0 },
+            );
+        }
+        b.end_group();
+    }
+}
+
+fn icon_grid(b: &mut Builder, s: &AppState, current: Icon, worn: Option<&str>, list: Rect, scroll: f32) {
+    let pal = b.pal;
+    let clip = b.clip(list);
+    let lane = list.w - SCROLL_STRIP;
+
+    // First what is the user's own: the way to add a picture, and those already added.
+    let add = Rect::new(list.x, list.y - scroll, lane, ITEM_H);
+    if add.intersects(&list) {
+        let target = Target::PickPicture;
+        b.begin_group(&target, add, Some(clip));
+        b.button(&target, add, pal.control_radius, false, Some(clip));
+        b.part(&target, Rect::new(add.x + 10.0, add.y + 9.0, 18.0, 18.0), Paint::Icon { icon: Icon::Plus, color: pal.accent, stroke: 1.8 });
+        b.label(&target, Rect::new(add.x + 38.0, add.y, add.w - 48.0, add.h), s.t().own_picture, BODY, pal.fg, HAlign::Start);
+        b.end_group();
+    }
+    let cell_at = |index: usize, top: f32| {
+        let (row, column) = (index / ICON_COLUMNS, index % ICON_COLUMNS);
+        Rect::new(list.x + column as f32 * ICON_CELL, top + row as f32 * ICON_CELL, ICON_CELL, ICON_CELL)
+    };
+    let own_top = add.bottom();
+    for (index, name) in s.pictures.iter().enumerate() {
+        let cell = cell_at(index, own_top);
+        if !cell.intersects(&list) {
+            continue;
+        }
+        let target = Target::PictureChoice(index);
+        b.begin_group(&target, cell, Some(clip));
+        b.button(&target, cell.inset(1.0, 1.0), pal.control_radius, worn == Some(name.as_str()), Some(clip));
+        let picture = Paint::FileIcon { path: s.picture_path(name), fallback: Icon::Img, color: pal.fg2, thumb: true };
+        b.part(&target, cell.inset(6.0, 6.0), picture).hover = Some((target.clone(), HoverKind::Lift));
+        b.end_group();
+    }
+    let rule = Rect::new(list.x + 8.0, list.y - scroll + own_pictures_height(s) - RULE_H + 4.0, lane - 16.0, 1.0);
+    if rule.intersects(&list) {
+        b.begin_group(&Target::Deco(u16::MAX), rule, Some(clip));
+        b.deco(rule, Paint::Fill { color: pal.line, radius: 0.0 });
+        b.end_group();
+    }
+
+    let top = list.y - scroll + own_pictures_height(s);
+    for (index, icon) in Icon::FOLDER.iter().enumerate() {
+        let cell = cell_at(index, top);
+        if !cell.intersects(&list) {
+            continue;
+        }
+        let target = Target::IconChoice(index);
+        b.begin_group(&target, cell, Some(clip));
+        b.button(&target, cell.inset(1.0, 1.0), pal.control_radius, worn.is_none() && *icon == current, Some(clip));
+        b.lifting_icon(&target, cell.inset(8.0, 8.0), *icon, pal.icon, 1.6);
+        b.end_group();
+    }
+}
+
+/// The field a Google Fonts link is put into, and a line saying what it takes.
+fn font_link(b: &mut Builder, s: &AppState, list: Rect) {
+    let Some(MenuKind::FontLink { typing }) = s.menu.as_ref().map(|m| &m.kind) else { return };
+    let pal = b.pal;
+    let field = Rect::new(list.x + 6.0, list.y + 4.0, list.w - 12.0, 28.0);
+    b.set_edit(EditSlot {
+        rect: field,
+        text: typing.clone(),
+        style: BODY,
+        centered: false,
+        fg: pal.fg,
+        bg: pal.field(),
+        border: pal.accent_fill,
+        select: pal.accent_fill,
+        on_select: pal.on_accent,
+    });
+    let hint = Rect::new(field.x + 2.0, list.y + FIELD_H + 2.0, field.w - 4.0, 2.0 * HINT_H - 4.0);
+    b.part(
+        &Target::Menu,
+        hint,
+        Paint::Text { text: s.t().font_fetch_hint.to_owned(), style: SMALL, color: pal.fg2, align: HAlign::Start, wrap: true },
+    );
+}
+
+/// A round mark on a place of the picker, filled with the colour of that place.
+fn knob(b: &mut Builder, target: &Target, at: Point, color: Rgba) {
+    let mark = Rect::new(at.x - KNOB / 2.0, at.y - KNOB / 2.0, KNOB, KNOB);
+    b.part(target, mark.inset(-1.0, -1.0), Paint::Fill { color: Rgba::BLACK.alpha(0.35), radius: KNOB / 2.0 + 1.0 });
+    b.part(target, mark, Paint::Fill { color: Rgba::WHITE, radius: KNOB / 2.0 });
+    b.part(target, mark.inset(2.0, 2.0), Paint::Fill { color, radius: KNOB / 2.0 - 2.0 });
+}
+
+fn color_picker(b: &mut Builder, s: &AppState, list: Rect) {
+    let Some(MenuKind::Colors { hsv, typing, .. }) = s.menu.as_ref().map(|m| &m.kind) else { return };
+    let pal = b.pal;
+    let color = hsv.color();
+    let list = list.inset(6.0, 0.0);
+
+    // The square: from white to the hue at its fullest across, and down into black.
+    let spot = Rect::new(list.x, list.y, list.w, SPOT_H);
+    let full = Hsv { s: 1.0, v: 1.0, ..*hsv }.color();
+    let radius = pal.control_radius;
+    b.part(&Target::ColorSpot, spot, Paint::Gradient { stops: vec![(0.0, Rgba::WHITE), (1.0, full)], down: false, radius });
+    b.part(
+        &Target::ColorSpot,
+        spot,
+        Paint::Gradient { stops: vec![(0.0, Rgba::BLACK.alpha(0.0)), (1.0, Rgba::BLACK)], down: true, radius },
+    );
+    b.hit(Target::ColorSpot, spot, None).drag = true;
+    // The mark keeps inside the square, so that at an edge it is still whole.
+    let half = KNOB / 2.0 - 2.0;
+    let x = (spot.x + hsv.s * spot.w).clamp(spot.x + half, spot.right() - half);
+    let y = (spot.y + (1.0 - hsv.v) * spot.h).clamp(spot.y + half, spot.bottom() - half);
+    knob(b, &Target::ColorSpot, Point::new(x, y), color);
+
+    // Under it: the colour chosen, and the line of hues.
+    let row = Rect::new(list.x, spot.bottom() + 12.0, list.w, HUE_ROW);
+    let chosen = Rect::new(row.x, row.y, HUE_ROW, HUE_ROW);
+    b.part(&Target::Menu, chosen, Paint::Fill { color, radius: HUE_ROW / 2.0 });
+    b.part(&Target::Menu, chosen, Paint::Stroke { color: pal.line, radius: HUE_ROW / 2.0, width: 1.0 });
+    let line = Rect::new(chosen.right() + 14.0, row.y + (HUE_ROW - HUE_LINE) / 2.0, row.right() - chosen.right() - 14.0 - half, HUE_LINE);
+    b.part(&Target::ColorHue, line, Paint::Gradient { stops: hues(), down: false, radius: HUE_LINE / 2.0 });
+    b.hit(Target::ColorHue, Rect { y: row.y, h: HUE_ROW, ..line }, None).drag = true;
+    knob(b, &Target::ColorHue, Point::new(line.x + hsv.h / 360.0 * line.w, row.y + HUE_ROW / 2.0), full);
+
+    // The colour in letters and figures, and the place to type one of one's own.
+    let field = Rect::new(list.x, row.bottom() + 10.0, list.w, FIELD_H);
+    let target = Target::ColorField;
+    b.part(&target, field, Paint::Fill { color: pal.well, radius: pal.control_radius });
+    b.label(&Target::Menu, Rect::new(field.x + 10.0, field.y, 34.0, field.h), "HEX", SMALL, pal.fg2, HAlign::Start);
+    let text = Rect::new(field.x + 48.0, field.y, field.w - 56.0, field.h);
+    match typing.as_deref() {
+        Some(typed) => {
+            let line = Rect::new(text.x - 6.0, text.y + 4.0, text.w + 6.0, 28.0);
+            let border = if parse_color(typed).is_some() { pal.accent_fill } else { pal.danger };
+            b.set_edit(EditSlot {
+                rect: line,
+                text: typed.to_owned(),
+                style: BODY,
+                centered: false,
+                fg: pal.fg,
+                bg: pal.field(),
+                border,
+                select: pal.accent_fill,
+                on_select: pal.on_accent,
+            });
+        }
+        None => {
+            b.button(&target, field, pal.control_radius, false, None);
+            b.label(&target, text, &color.to_hex(), BODY, pal.fg, HAlign::Start);
+        }
+    }
+    let hint = Rect::new(field.x + 4.0, field.bottom(), field.w - 8.0, HINT_H);
+    b.label(&Target::Menu, hint, s.t().icon_color_hint, SMALL, pal.fg2, HAlign::Start);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, FolderConfig};
+    use crate::geom::Point;
+    use crate::i18n::Lang;
+    use crate::model::TabId;
+    use crate::scene::testing::MonoMeasure;
+    use crate::state::{Menu, MenuKind};
+
+    fn state(folders: usize) -> AppState {
+        let folders = (0..folders)
+            .map(|n| FolderConfig {
+                path: format!("C:\\f{n}").into(),
+                title: format!("Папка {n}"),
+                icon: None,
+                pinned: true,
+                id: None,
+                picture: None,
+            })
+            .collect();
+        AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru)
+    }
+
+    fn with_menu(mut s: AppState, kind: MenuKind, anchor: Anchor) -> AppState {
+        s.menu = Some(Menu { kind, anchor, scroll: 0.0, cursor: None });
+        s
+    }
+
+    #[test]
+    fn the_colour_picker_is_a_square_a_line_of_hues_and_the_colour_in_letters() {
+        let orange = Hsv::of(Rgba::rgb(255, 128, 0));
+        let kind = MenuKind::Colors { what: crate::state::ColorFor::Accent, hsv: orange, typing: None };
+        let frame = build(&with_menu(state(1), kind, Anchor::At(Point::new(300.0, 200.0))), &MonoMeasure).expect("a picker");
+        let scene = frame.scene;
+        assert!(scene.has_text("#FF8000") && scene.has_text("HEX") && scene.has_text("Акцент"));
+        let (spot, hue) = (scene.hit_rect(&Target::ColorSpot), scene.hit_rect(&Target::ColorHue));
+        assert!(scene.hits.iter().filter(|hit| hit.drag).count() == 2, "both answer to being held");
+        assert!(spot.h > 100.0 && hue.w > hue.h && hue.y >= spot.bottom(), "the line of hues lies under the square");
+        // The square runs from white to the hue at its fullest.
+        let across = scene.nodes.iter().find_map(|n| match &n.paint {
+            Paint::Gradient { stops, down: false, .. } if stops.len() == 2 => Some((stops[0].1, stops[1].1)),
+            _ => None,
+        });
+        assert_eq!(across, Some((Rgba::WHITE, Hsv { s: 1.0, v: 1.0, ..orange }.color())));
+        assert!(spot.right() <= frame.rect.w && scene.hit_rect(&Target::ColorField).bottom() <= frame.rect.h);
+    }
+
+    #[test]
+    fn no_menu_no_window() {
+        assert!(build(&state(2), &MonoMeasure).is_none());
+    }
+
+    #[test]
+    fn a_menu_opens_at_the_pointer() {
+        let s = with_menu(state(2), MenuKind::Panel, Anchor::At(Point::new(300.0, 20.0)));
+        let frame = build(&s, &MonoMeasure).expect("menu");
+        assert_eq!((frame.rect.x, frame.rect.y, frame.rect.w), (300.0, 20.0, WIDTH));
+        assert!(frame.scene.has_text("Автоскрытие панели"));
+        assert!(frame.scene.has_hit(&Target::MenuItem(0)));
+    }
+
+    #[test]
+    fn a_menu_never_leaves_the_screen() {
+        let s = with_menu(state(2), MenuKind::Panel, Anchor::At(Point::new(1435.0, 805.0)));
+        let rect = build(&s, &MonoMeasure).expect("menu").rect;
+        assert!(rect.right() <= 1440.0 - EDGE && rect.bottom() <= 810.0 - EDGE);
+    }
+
+    #[test]
+    fn a_menu_opened_from_a_button_hangs_under_it() {
+        let button = Rect::new(1300.0, 2.0, 44.0, 44.0);
+        let s = with_menu(state(3), MenuKind::AllFolders, Anchor::Under(button));
+        let frame = build(&s, &MonoMeasure).expect("menu");
+        assert_eq!(frame.rect.y, button.bottom() + EDGE);
+        assert!(frame.rect.right() <= 1440.0 - EDGE, "pulled back from the right edge");
+        assert!(frame.scene.has_text("Все папки") && frame.scene.has_text("Папка 2"));
+    }
+
+    #[test]
+    fn unavailable_items_are_shown_but_cannot_be_clicked() {
+        let s = with_menu(state(2), MenuKind::Tab(TabId(0)), Anchor::At(Point::new(10.0, 10.0)));
+        let scene = build(&s, &MonoMeasure).expect("menu").scene;
+        assert!(scene.has_text("Сдвинуть влево"));
+        let index = |label: &str| menu_items(&s).iter().position(|item| item.label == label).expect("in the menu");
+        assert!(!scene.has_hit(&Target::MenuItem(index("Сдвинуть влево"))), "the first folder cannot move further left");
+        assert!(scene.has_hit(&Target::MenuItem(index("Сдвинуть вправо"))));
+    }
+
+    #[test]
+    fn a_long_menu_scrolls_instead_of_growing() {
+        let s = with_menu(state(40), MenuKind::AllFolders, Anchor::At(Point::new(10.0, 10.0)));
+        let frame = build(&s, &MonoMeasure).expect("menu");
+        assert_eq!(frame.rect.h, MAX_H);
+        assert!(frame.scene.scroll.max > 0.0);
+        assert!(!frame.scene.has_hit(&Target::MenuItem(39)), "items outside the viewport are not built");
+    }
+}

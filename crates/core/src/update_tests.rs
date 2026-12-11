@@ -1,0 +1,2655 @@
+//! Behaviour of the reducer, exercised the way the shell drives it: messages in, state
+//! and effects out.
+
+use super::*;
+use crate::config::{Config, FolderConfig, ViewMode};
+use crate::geom::{Point, Rect, Size};
+use crate::i18n::{Lang, Language};
+use crate::model::{DirId, EntryKind};
+use crate::scene::Paint;
+use crate::scene::testing::MonoMeasure;
+use crate::theme::SystemLook;
+
+/// Drives the reducer and remembers every effect it asked for.
+struct App {
+    s: AppState,
+    effects: Vec<Effect>,
+}
+
+fn dir(name: &str) -> Entry {
+    Entry { name: name.into(), kind: EntryKind::Dir, ..Entry::default() }
+}
+
+fn file(name: &str) -> Entry {
+    Entry { name: name.into(), kind: EntryKind::File, ..Entry::default() }
+}
+
+const GAMES: TabId = TabId(0);
+const WORK: TabId = TabId(1);
+
+impl App {
+    fn with_folders(count: usize) -> Self {
+        let names = ["Игры", "Работа", "Медиа"];
+        let folders = (0..count)
+            .map(|n| {
+                let title = names.get(n).map_or_else(|| format!("Папка {n}"), |t| (*t).to_owned());
+                FolderConfig { path: format!("C:\\{title}").into(), title, icon: None, pinned: true, id: None, picture: None }
+            })
+            .collect();
+        Self { s: AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() }
+    }
+
+    fn new() -> Self {
+        Self::with_folders(3)
+    }
+
+    fn send(&mut self, msg: Msg) -> Vec<Effect> {
+        let effects = update(&mut self.s, msg, &MonoMeasure);
+        self.effects.extend(effects.iter().cloned());
+        effects
+    }
+
+    fn pointer(&mut self, kind: PointerKind, target: Target) -> Vec<Effect> {
+        let at = Point::new(100.0, 20.0);
+        self.send(Msg::Pointer(Pointer { kind, target, at, rect: Rect::new(90.0, 2.0, 44.0, 44.0) }))
+    }
+
+    fn click(&mut self, target: Target) -> Vec<Effect> {
+        self.pointer(PointerKind::Click, target)
+    }
+
+    fn context(&mut self, target: Target) -> Vec<Effect> {
+        self.pointer(PointerKind::Context, target)
+    }
+
+    /// Opens a folder and delivers its listing, as the worker would.
+    fn open_with(&mut self, tab: TabId, entries: Vec<Entry>) {
+        self.click(Target::Tab(tab));
+        self.list(entries);
+    }
+
+    fn list(&mut self, entries: Vec<Entry>) {
+        let dir = self.s.open_dir().expect("a folder is open");
+        let total = entries.len();
+        self.send(Msg::Listed { dir, result: Ok(entries), total });
+    }
+
+    fn open(&self) -> &OpenFolder {
+        self.s.open.as_ref().expect("a folder is open")
+    }
+
+    /// Picks the menu item with this label.
+    fn pick(&mut self, label: &str) -> Vec<Effect> {
+        let index = menu_items(&self.s).iter().position(|i| i.label == label).unwrap_or_else(|| panic!("no menu item {label:?}"));
+        self.click(Target::MenuItem(index))
+    }
+
+    fn item_menu(&mut self, name: &str, label: &str) -> Vec<Effect> {
+        self.context(Target::Item(name.into()));
+        self.pick(label)
+    }
+
+    /// Chooses from the menu behind the "more" button of the settings window.
+    fn settings_action(&mut self, label: &str) -> Vec<Effect> {
+        self.click(Target::SettingsMore);
+        self.pick(label)
+    }
+
+    /// Answers the question on screen with its action button.
+    fn agree(&mut self) -> Vec<Effect> {
+        self.click(Target::ConfirmYes)
+    }
+
+    fn toast_text(&self) -> &str {
+        self.s.toast.as_ref().map_or("", |t| t.text.as_str())
+    }
+
+    fn saved(&self) -> bool {
+        self.effects.contains(&Effect::SaveConfig)
+    }
+
+    fn labels(&self) -> Vec<String> {
+        menu_items(&self.s).into_iter().map(|i| i.label).collect()
+    }
+}
+
+fn work_files() -> Vec<Entry> {
+    vec![dir("Архив"), file("Бюджет.xlsx"), file("Отчёт.docx")]
+}
+
+// ── Opening and browsing ────────────────────────────────────────────────────────
+
+#[test]
+fn clicking_a_folder_opens_it_and_asks_for_its_contents() {
+    let mut app = App::new();
+    let effects = app.click(Target::Tab(WORK));
+    assert_eq!(effects, vec![Effect::ListDir("C:\\Работа".into())]);
+    assert_eq!(app.open().listing, Listing::Loading);
+    app.list(work_files());
+    assert_eq!(app.open().listing.entries().len(), 3);
+    assert_eq!(app.s.folder(WORK).and_then(|f| f.count), Some(3), "the panel learns the count too");
+}
+
+#[test]
+fn clicking_the_open_folder_closes_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Tab(WORK));
+    assert_eq!(app.s.open, None);
+}
+
+#[test]
+fn clicking_another_folder_switches_to_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Tab(GAMES));
+    assert_eq!(app.open().tab, GAMES);
+    assert_eq!(app.open().listing, Listing::Loading);
+}
+
+#[test]
+fn a_listing_for_a_directory_already_left_is_ignored() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Tab(GAMES));
+    app.send(Msg::Listed { dir: "C:\\Работа".into(), result: Ok(vec![file("stale.txt")]), total: 1 });
+    assert_eq!(app.open().listing, Listing::Loading);
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_reports_why() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    app.send(Msg::Listed { dir: "C:\\Работа".into(), result: Err(Failure::Denied), total: 0 });
+    assert_eq!(app.open().listing, Listing::Failed(Failure::Denied));
+}
+
+#[test]
+fn clicking_a_subfolder_goes_inside_in_the_same_window() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.click(Target::Item("Архив".into()));
+    assert_eq!(effects, vec![Effect::ListDir("C:\\Работа\\Архив".into())]);
+    assert_eq!(app.open().rel, ["Архив"]);
+    assert_eq!(app.open().tab, WORK);
+}
+
+#[test]
+fn back_and_crumbs_climb_out_again() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    app.list(vec![dir("2025")]);
+    app.click(Target::Item("2025".into()));
+    assert_eq!(app.open().rel, ["Архив", "2025"]);
+
+    app.click(Target::Back);
+    assert_eq!(app.open().rel, ["Архив"]);
+    app.list(vec![dir("2025")]);
+    app.click(Target::Item("2025".into()));
+    let effects = app.click(Target::Crumb(0));
+    assert!(app.open().rel.is_empty());
+    assert_eq!(effects, vec![Effect::ListDir("C:\\Работа".into())]);
+}
+
+#[test]
+fn each_navigation_replays_the_tile_entrance() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let before = app.open().generation;
+    app.click(Target::Item("Архив".into()));
+    assert_ne!(app.open().generation, before);
+}
+
+#[test]
+fn clicking_a_file_opens_it_and_closes_the_window() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.click(Target::Item("Отчёт.docx".into()));
+    assert_eq!(effects, vec![Effect::Open("C:\\Работа\\Отчёт.docx".into())]);
+    assert_eq!(app.s.open, None);
+}
+
+#[test]
+fn a_name_that_is_not_in_the_listing_does_nothing() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.click(Target::Item("..\\..\\Windows\\System32\\cmd.exe".into()));
+    assert!(effects.is_empty());
+    assert!(app.s.open.is_some());
+}
+
+#[test]
+fn hovering_opens_a_folder_only_when_asked_to() {
+    let mut app = App::new();
+    app.pointer(PointerKind::Enter, Target::Tab(WORK));
+    assert_eq!(app.s.open, None);
+    app.s.behavior.hover_open = true;
+    app.pointer(PointerKind::Enter, Target::Tab(WORK));
+    assert_eq!(app.open().tab, WORK);
+}
+
+// ── Renaming ────────────────────────────────────────────────────────────────────
+
+fn renaming(name: &str) -> App {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu(name, "Переименовать");
+    app
+}
+
+fn rename_to(to: &str) -> Effect {
+    Effect::Fs(FsRequest::Rename { dir: "C:\\Работа".into(), from: "Отчёт.docx".into(), to: to.into() })
+}
+
+#[test]
+fn rename_starts_with_the_current_name() {
+    let app = renaming("Отчёт.docx");
+    assert_eq!(app.open().rename, Some(Rename { name: "Отчёт.docx".into(), value: "Отчёт.docx".into(), error: false }));
+    assert_eq!(app.s.menu, None);
+}
+
+#[test]
+fn a_valid_new_name_is_sent_to_the_file_system() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("  Итог.docx ".into())));
+    assert_eq!(app.send(Msg::Edit(EditMsg::Commit)), vec![rename_to("Итог.docx")]);
+    assert_eq!(app.open().rename, None);
+}
+
+#[test]
+fn a_name_already_taken_gets_a_number() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("бюджет.XLSX".into())));
+    assert_eq!(app.send(Msg::Edit(EditMsg::Commit)), vec![rename_to("бюджет (2).XLSX")]);
+}
+
+#[test]
+fn changing_only_the_case_of_a_name_is_allowed() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("ОТЧЁТ.docx".into())));
+    assert_eq!(app.send(Msg::Edit(EditMsg::Commit)), vec![rename_to("ОТЧЁТ.docx")]);
+}
+
+#[test]
+fn a_forbidden_name_is_refused_and_the_field_stays_open() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("a/b".into())));
+    assert!(app.send(Msg::Edit(EditMsg::Commit)).is_empty());
+    assert!(app.open().rename.as_ref().is_some_and(|r| r.error));
+    app.send(Msg::Edit(EditMsg::Changed("ab".into())));
+    assert!(app.open().rename.as_ref().is_some_and(|r| !r.error), "typing clears the complaint");
+}
+
+#[test]
+fn clicking_away_keeps_a_valid_name_and_drops_an_invalid_one() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("a:b".into())));
+    assert!(app.send(Msg::Edit(EditMsg::Blur)).is_empty());
+    assert_eq!(app.open().rename, None);
+
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("Итог.docx".into())));
+    assert_eq!(app.send(Msg::Edit(EditMsg::Blur)), vec![rename_to("Итог.docx")]);
+}
+
+#[test]
+fn an_unchanged_or_empty_name_changes_nothing() {
+    for typed in ["Отчёт.docx", "   "] {
+        let mut app = renaming("Отчёт.docx");
+        app.send(Msg::Edit(EditMsg::Changed(typed.into())));
+        assert!(app.send(Msg::Edit(EditMsg::Commit)).is_empty(), "{typed:?}");
+        assert_eq!(app.open().rename, None);
+    }
+}
+
+#[test]
+fn escape_abandons_a_rename() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("Итог.docx".into())));
+    assert!(app.send(Msg::Edit(EditMsg::Cancel)).is_empty());
+    assert_eq!(app.open().rename, None);
+}
+
+#[test]
+fn a_finished_rename_highlights_the_item_and_reloads_the_folder() {
+    let mut app = renaming("Отчёт.docx");
+    let effects = app.send(Msg::Fs(Ok(FsOutcome::Renamed { name: "Итог.docx".into() })));
+    assert_eq!(app.open().flash.as_deref(), Some("Итог.docx"));
+    assert_eq!(effects, vec![Effect::ListDir("C:\\Работа".into())]);
+}
+
+// ── New folder ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_new_folder_gets_a_free_name_and_is_renamed_as_soon_as_it_appears() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![dir("Новая папка"), file("a.txt")]);
+    let effects = app.click(Target::NewFolder);
+    assert_eq!(effects, vec![Effect::Fs(FsRequest::MakeDir { dir: "C:\\Работа".into(), name: "Новая папка (2)".into() })]);
+
+    app.send(Msg::Fs(Ok(FsOutcome::MadeDir { name: "Новая папка (2)".into() })));
+    assert_eq!(app.open().rename, None, "not until it is listed");
+    app.list(vec![dir("Новая папка"), dir("Новая папка (2)"), file("a.txt")]);
+    assert_eq!(app.open().rename.as_ref().map(|r| r.name.as_str()), Some("Новая папка (2)"));
+    assert_eq!(app.open().flash.as_deref(), Some("Новая папка (2)"));
+}
+
+#[test]
+fn a_folder_still_loading_cannot_take_a_new_folder_yet() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    assert!(app.click(Target::NewFolder).is_empty());
+}
+
+// ── Deleting ────────────────────────────────────────────────────────────────────
+
+fn recycled() -> FsOutcome {
+    FsOutcome::Recycled { name: "Отчёт.docx".into() }
+}
+
+fn trash_report() -> Effect {
+    Effect::Fs(FsRequest::Recycle { path: "C:\\Работа\\Отчёт.docx".into() })
+}
+
+#[test]
+fn deleting_asks_first() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert!(app.item_menu("Отчёт.docx", "Удалить").is_empty());
+    assert_eq!(app.open().ask, Some(Ask { name: "Отчёт.docx".into(), dont_ask: false }));
+    app.click(Target::AskCancel);
+    assert_eq!(app.open().ask, None);
+    assert!(app.effects.iter().all(|e| !matches!(e, Effect::Fs(_))));
+}
+
+#[test]
+fn a_confirmed_delete_plays_out_and_then_moves_the_item_to_the_recycle_bin() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Удалить");
+    assert_eq!(app.click(Target::AskConfirm), vec![Effect::Timer(TimerId::Die, DIE_MS)]);
+    assert_eq!(app.open().dying.as_deref(), Some("Отчёт.docx"));
+    assert_eq!(app.send(Msg::Timer(TimerId::Die)), vec![trash_report()]);
+}
+
+#[test]
+fn a_deleted_item_is_said_to_be_in_the_recycle_bin_where_it_can_be_brought_back_from() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.send(Msg::Fs(Ok(recycled())));
+    assert_eq!(app.toast_text(), "«Отчёт.docx» в корзине");
+    assert!(app.s.toast.as_ref().is_some_and(|toast| toast.undo.is_none()), "Windows keeps it; there is nothing of ours to undo");
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "the folder is read again without it");
+}
+
+#[test]
+fn dont_ask_again_is_remembered() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Удалить");
+    app.click(Target::AskDontAsk);
+    app.click(Target::AskConfirm);
+    assert!(!app.s.behavior.confirm_delete);
+    assert!(app.saved());
+
+    app.send(Msg::Timer(TimerId::Die));
+    app.list(work_files());
+    assert_eq!(app.item_menu("Бюджет.xlsx", "Удалить"), vec![Effect::Timer(TimerId::Die, DIE_MS)]);
+    assert_eq!(app.open().ask, None);
+}
+
+#[test]
+fn without_animations_a_delete_does_not_wait() {
+    let mut app = App::new();
+    app.s.behavior.motion = false;
+    app.s.behavior.confirm_delete = false;
+    app.open_with(WORK, work_files());
+    assert_eq!(app.item_menu("Отчёт.docx", "Удалить"), vec![trash_report()]);
+}
+
+#[test]
+fn a_failed_file_operation_is_reported_and_the_item_stays() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Удалить");
+    app.click(Target::AskConfirm);
+    app.send(Msg::Fs(Err(Failure::Denied)));
+    assert_eq!(app.toast_text(), "Нет доступа: объект защищён или занят другой программой");
+    assert_eq!(app.open().dying, None);
+    assert!(app.s.toast.as_ref().is_some_and(|t| t.undo.is_none()));
+}
+
+#[test]
+fn the_toast_leaves_by_itself() {
+    let mut app = App::new();
+    let effects = app.send(Msg::Fs(Ok(recycled())));
+    assert!(effects.contains(&Effect::Timer(TimerId::Toast, TOAST_MS)));
+    app.send(Msg::Timer(TimerId::Toast));
+    assert_eq!(app.s.toast, None);
+}
+
+// ── Moving ──────────────────────────────────────────────────────────────────────
+
+fn carrying(name: &str) -> App {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu(name, "Переместить…");
+    app
+}
+
+fn move_report(to_dir: &str) -> Effect {
+    Effect::Fs(FsRequest::Move { from: "C:\\Работа\\Отчёт.docx".into(), to_dir: to_dir.into(), undo: false })
+}
+
+#[test]
+fn move_picks_the_item_up() {
+    let app = carrying("Отчёт.docx");
+    assert_eq!(app.s.moving, Some(MoveOp { dir: "C:\\Работа".into(), name: "Отчёт.docx".into() }));
+}
+
+#[test]
+fn an_item_cannot_be_dropped_where_it_already_is() {
+    let mut app = carrying("Отчёт.docx");
+    assert!(app.click(Target::MoveHere).is_empty());
+    assert!(app.s.moving.is_some());
+}
+
+#[test]
+fn an_item_is_dropped_into_the_folder_being_shown() {
+    let mut app = carrying("Отчёт.docx");
+    app.click(Target::Item("Архив".into()));
+    app.list(vec![]);
+    assert_eq!(app.click(Target::MoveHere), vec![move_report("C:\\Работа\\Архив")]);
+}
+
+#[test]
+fn an_item_can_be_carried_to_another_panel_folder() {
+    let mut app = carrying("Отчёт.docx");
+    app.click(Target::Tab(GAMES));
+    assert!(app.s.moving.is_some(), "switching folders keeps the item in hand");
+    app.list(vec![]);
+    assert_eq!(app.click(Target::MoveHere), vec![move_report("C:\\Игры")]);
+}
+
+#[test]
+fn a_folder_cannot_be_entered_or_dropped_into_itself() {
+    let mut app = carrying("Архив");
+    assert!(app.click(Target::Item("Архив".into())).is_empty(), "the carried folder does not open");
+    assert!(app.open().rel.is_empty());
+    let stuck = MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() };
+    assert_eq!(move_block(&stuck, Path::new("C:\\Работа\\Архив\\2025")), Some(MoveBlock::IntoItself));
+    assert_eq!(move_block(&stuck, Path::new("c:\\работа")), Some(MoveBlock::AlreadyHere));
+    assert_eq!(move_block(&stuck, Path::new("C:\\Работа\\Архив 2")), None);
+}
+
+#[test]
+fn files_are_not_opened_while_something_is_being_moved() {
+    let mut app = carrying("Отчёт.docx");
+    assert!(app.click(Target::Item("Бюджет.xlsx".into())).is_empty());
+    assert!(app.s.open.is_some());
+}
+
+#[test]
+fn a_finished_move_is_announced_and_can_be_undone() {
+    let mut app = carrying("Отчёт.docx");
+    app.send(Msg::Fs(Ok(FsOutcome::Moved {
+        from: "C:\\Работа\\Отчёт.docx".into(), to: "C:\\Игры\\Отчёт.docx".into(), undo: false
+    })));
+    assert_eq!(app.s.moving, None);
+    assert_eq!(app.toast_text(), "«Отчёт.docx» → «Игры»");
+
+    let effects = app.click(Target::Undo);
+    assert!(effects.contains(&Effect::Fs(FsRequest::Move {
+        from: "C:\\Игры\\Отчёт.docx".into(),
+        to_dir: "C:\\Работа".into(),
+        undo: true
+    })));
+    app.send(Msg::Fs(Ok(FsOutcome::Moved {
+        from: "C:\\Игры\\Отчёт.docx".into(), to: "C:\\Работа\\Отчёт.docx".into(), undo: true
+    })));
+    assert_eq!(app.s.toast, None, "the way back is silent");
+}
+
+#[test]
+fn cancelling_a_move_puts_the_item_down() {
+    let mut app = carrying("Отчёт.docx");
+    app.click(Target::MoveCancel);
+    assert_eq!(app.s.moving, None);
+}
+
+// ── Menus ───────────────────────────────────────────────────────────────────────
+
+#[test]
+fn right_click_opens_the_matching_menu() {
+    let mut app = App::new();
+    app.context(Target::Panel);
+    assert!(matches!(app.s.menu, Some(Menu { kind: MenuKind::Panel, anchor: Anchor::At(_), .. })));
+    app.context(Target::Tab(WORK));
+    assert!(matches!(app.s.menu, Some(Menu { kind: MenuKind::Tab(WORK), .. })));
+}
+
+#[test]
+fn a_click_outside_an_open_menu_only_closes_it() {
+    let mut app = App::new();
+    app.context(Target::Panel);
+    assert!(app.click(Target::Tab(WORK)).is_empty());
+    assert_eq!(app.s.menu, None);
+    assert_eq!(app.s.open, None, "the click was spent on closing the menu");
+}
+
+#[test]
+fn the_list_button_opens_a_menu_under_itself_that_jumps_to_a_folder() {
+    let mut app = App::new();
+    app.click(Target::ListAll);
+    assert!(matches!(app.s.menu, Some(Menu { kind: MenuKind::AllFolders, anchor: Anchor::Under(_), .. })));
+    app.pick("Медиа");
+    assert_eq!(app.open().tab, TabId(2));
+}
+
+#[test]
+fn the_dots_crumb_lists_hidden_levels() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![dir("A")]);
+    for name in ["A", "B", "C"] {
+        app.click(Target::Item(name.into()));
+        app.list(vec![dir("B"), dir("C"), dir("D")]);
+    }
+    app.click(Target::CrumbDots);
+    assert_eq!(app.labels(), ["Работа", "A"]);
+    app.pick("A");
+    assert_eq!(app.open().rel, ["A"]);
+}
+
+#[test]
+fn quitting_is_offered_from_settings_only_and_asks_first() {
+    let mut app = App::new();
+    app.context(Target::Panel);
+    assert!(!app.labels().contains(&"Закрыть Loftbar".to_owned()), "a slip of the hand on the panel must not end the program");
+    app.send(Msg::Dismiss);
+    app.click(Target::Gear);
+    assert!(app.settings_action("Закрыть Loftbar").is_empty(), "not without asking");
+    assert_eq!(app.s.confirm, Some(Confirm::Quit));
+    assert_eq!(app.agree(), vec![Effect::Quit]);
+}
+
+// ── Managing panel folders ──────────────────────────────────────────────────────
+
+fn order(app: &App) -> Vec<&str> {
+    app.s.pinned().map(|f| f.title.as_str()).collect()
+}
+
+#[test]
+fn a_folder_can_be_shifted_along_the_panel() {
+    let mut app = App::new();
+    app.context(Target::Tab(GAMES));
+    app.pick("Сдвинуть вправо");
+    assert_eq!(order(&app), ["Работа", "Игры", "Медиа"]);
+    assert!(app.saved());
+    app.context(Target::Tab(GAMES));
+    app.pick("Сдвинуть влево");
+    assert_eq!(order(&app), ["Игры", "Работа", "Медиа"]);
+    app.context(Target::Tab(GAMES));
+    assert!(app.pick("Сдвинуть влево").is_empty(), "the first folder stays first");
+    assert_eq!(order(&app), ["Игры", "Работа", "Медиа"]);
+}
+
+#[test]
+fn removing_a_folder_hides_it_and_can_be_undone() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.context(Target::Tab(WORK));
+    app.pick("Убрать с панели");
+    assert_eq!(order(&app), ["Игры", "Медиа"]);
+    assert_eq!(app.s.open, None, "its window closes with it");
+    assert_eq!(app.s.folders.len(), 3, "the folder is remembered, not forgotten");
+    assert_eq!(app.toast_text(), "«Работа» убрана с панели");
+
+    app.click(Target::Undo);
+    assert_eq!(order(&app), ["Игры", "Работа", "Медиа"]);
+}
+
+#[test]
+fn a_hidden_folder_returns_to_the_end_of_the_panel() {
+    let mut app = App::new();
+    app.click(Target::FolderPin(GAMES));
+    app.click(Target::AddFolder);
+    assert_eq!(app.labels(), ["Игры", "Выбрать папку…", "Новая папка"]);
+    app.pick("Игры");
+    assert_eq!(order(&app), ["Работа", "Медиа", "Игры"]);
+}
+
+#[test]
+fn the_add_menu_says_when_nothing_is_hidden() {
+    let mut app = App::new();
+    app.click(Target::AddFolder);
+    let first = menu_items(&app.s).remove(0);
+    assert_eq!((first.label.as_str(), first.enabled), ("Все папки уже на панели", false));
+    assert!(app.click(Target::MenuItem(0)).is_empty());
+    assert!(app.s.menu.is_some(), "a disabled item does not close the menu");
+}
+
+#[test]
+fn a_picked_directory_becomes_a_folder_with_a_guessed_icon() {
+    let mut app = App::new();
+    app.click(Target::AddFolder);
+    assert_eq!(app.pick("Выбрать папку…"), vec![Effect::PickFolder]);
+    let effects = app.send(Msg::FolderPicked(Some("D:\\Загрузки".into())));
+    let added = app.s.folders.last().expect("added");
+    assert_eq!((added.title.as_str(), added.icon, added.pinned), ("Загрузки", Icon::Down, true));
+    assert!(effects.contains(&Effect::CountDir { tab: added.id, dir: "D:\\Загрузки".into(), id: None, again: false }));
+    assert!(effects.contains(&Effect::SaveConfig));
+}
+
+#[test]
+fn picking_a_directory_already_known_does_not_duplicate_it() {
+    let mut app = App::new();
+    app.click(Target::FolderPin(GAMES));
+    app.send(Msg::FolderPicked(Some("c:\\игры".into())));
+    assert_eq!(app.s.folders.len(), 3);
+    assert!(app.s.folder(GAMES).is_some_and(|f| f.pinned));
+    app.send(Msg::FolderPicked(None));
+    app.send(Msg::FolderPicked(Some("relative\\path".into())));
+    assert_eq!(app.s.folders.len(), 3, "a cancelled dialog or a relative path adds nothing");
+}
+
+#[test]
+fn the_folder_limit_is_enforced() {
+    let mut app = App::with_folders(MAX_FOLDERS);
+    app.send(Msg::FolderPicked(Some("D:\\One more".into())));
+    assert_eq!(app.s.folders.len(), MAX_FOLDERS);
+    assert_eq!(app.toast_text(), "Больше папок добавить нельзя");
+}
+
+#[test]
+fn a_new_panel_folder_is_created_on_disk_and_named_on_the_panel() {
+    let mut app = App::new();
+    app.context(Target::Panel);
+    assert_eq!(app.pick("Новая папка"), vec![Effect::Fs(FsRequest::CreatePanelFolder { name: "Новая папка".into() })]);
+    app.send(Msg::Fs(Ok(FsOutcome::PanelFolderCreated { path: "C:\\Users\\me\\Loftbar\\Новая папка".into() })));
+    let added = app.s.folders.last().expect("added").id;
+    assert_eq!(app.s.tab_rename, Some(TabRename { tab: added, value: "Новая папка".into() }));
+}
+
+#[test]
+fn renaming_a_panel_folder_changes_its_title_not_its_directory() {
+    let mut app = App::new();
+    app.context(Target::Tab(WORK));
+    app.pick("Переименовать");
+    app.send(Msg::Edit(EditMsg::Changed("  Дела ".into())));
+    let effects = app.send(Msg::Edit(EditMsg::Commit));
+    let folder = app.s.folder(WORK).expect("folder");
+    assert_eq!((folder.title.as_str(), folder.path.to_str()), ("Дела", Some("C:\\Работа")));
+    assert!(effects.contains(&Effect::SaveConfig));
+    assert_eq!(app.s.tab_rename, None);
+}
+
+#[test]
+fn an_empty_panel_title_is_not_accepted() {
+    let mut app = App::new();
+    app.context(Target::Tab(WORK));
+    app.pick("Переименовать");
+    app.send(Msg::Edit(EditMsg::Changed("   ".into())));
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(app.s.folder(WORK).map(|f| f.title.as_str()), Some("Работа"));
+}
+
+// ── Presence: when the panel is on screen ───────────────────────────────────────
+
+/// Started the way the shell starts it.
+fn settled() -> App {
+    let mut app = App::new();
+    app.send(Msg::Started);
+    app
+}
+
+#[test]
+fn the_panel_starts_out_of_sight() {
+    let mut app = App::new();
+    let effects = app.send(Msg::Started);
+    assert!(!app.s.panel_shown(), "nothing flashes on screen at sign-in");
+    assert!(effects.iter().all(|e| !matches!(e, Effect::Timer(TimerId::Hold | TimerId::Reveal, _))), "and nothing is scheduled to show it");
+    assert!(effects.contains(&Effect::CountDir { tab: GAMES, dir: "C:\\Игры".into(), id: None, again: false }));
+}
+
+#[test]
+fn a_panel_that_never_hides_is_there_from_the_start() {
+    let mut app = App::new();
+    app.s.behavior.auto_hide = false;
+    app.send(Msg::Started);
+    assert!(app.s.panel_shown());
+}
+
+#[test]
+fn resting_on_the_edge_brings_the_panel_out_and_leaving_sends_it_back() {
+    let mut app = settled();
+    assert_eq!(app.send(Msg::PanelHover(true)), vec![Effect::Timer(TimerId::Reveal, 560)]);
+    assert!(!app.s.panel_shown(), "not before the pointer has rested");
+    app.send(Msg::Timer(TimerId::Reveal));
+    assert!(app.s.panel_shown());
+    app.send(Msg::PanelHover(false));
+    assert!(!app.s.panel_shown());
+}
+
+#[test]
+fn brushing_past_the_edge_does_not_summon_the_panel() {
+    let mut app = settled();
+    app.send(Msg::PanelHover(true));
+    assert!(app.send(Msg::PanelHover(false)).contains(&Effect::CancelTimer(TimerId::Reveal)));
+    app.send(Msg::Timer(TimerId::Reveal));
+    assert!(!app.s.panel_shown());
+}
+
+#[test]
+fn the_panel_stays_while_it_is_in_use() {
+    let mut app = settled();
+    app.click(Target::Tab(WORK));
+    app.send(Msg::PanelHover(false));
+    assert!(app.s.panel_shown(), "a folder window is open");
+    app.click(Target::Tab(WORK));
+    assert!(!app.s.panel_shown());
+
+    app.click(Target::Gear);
+    assert!(app.s.panel_shown(), "settings are open");
+    app.click(Target::SettingsClose);
+    assert!(!app.s.panel_shown());
+    app.context(Target::Panel);
+    assert!(app.s.panel_shown(), "a menu is open");
+}
+
+#[test]
+fn the_panel_lingers_after_an_action_on_it() {
+    let mut app = settled();
+    app.context(Target::Tab(GAMES));
+    assert!(app.pick("Сдвинуть вправо").contains(&Effect::Timer(TimerId::Hold, HOLD_MS)));
+    assert!(app.s.panel_shown());
+    app.send(Msg::Timer(TimerId::Hold));
+    assert!(!app.s.panel_shown());
+}
+
+#[test]
+fn a_pointer_resting_on_the_panel_keeps_it_out_after_the_window_closes() {
+    let mut app = settled();
+    app.click(Target::Tab(WORK));
+    app.send(Msg::PanelHover(true));
+    app.click(Target::Tab(WORK));
+    assert!(app.s.panel_shown());
+}
+
+#[test]
+fn without_auto_hide_the_panel_is_always_there() {
+    let mut app = settled();
+    app.context(Target::Panel);
+    app.pick("Автоскрытие панели");
+    app.send(Msg::Timer(TimerId::Hold));
+    assert!(!app.s.behavior.auto_hide && app.s.panel_shown());
+}
+
+// ── Backing out ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn escape_backs_out_one_layer_at_a_time() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Переместить…");
+    app.context(Target::Item("Архив".into()));
+    assert!(app.s.menu.is_none(), "no item menu while moving");
+    app.click(Target::Gear);
+
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.moving, None);
+    assert!(app.s.open.is_some());
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.open, None);
+    assert!(app.s.settings.is_some());
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.settings, None);
+}
+
+#[test]
+fn escape_closes_a_menu_before_anything_else() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.context(Target::Item("Архив".into()));
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.menu, None);
+    assert!(app.s.open.is_some());
+}
+
+#[test]
+fn escape_withdraws_the_delete_question() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Удалить");
+    app.send(Msg::Dismiss);
+    assert_eq!(app.open().ask, None);
+}
+
+#[test]
+fn switching_to_another_application_puts_everything_away_but_keeps_a_valid_rename() {
+    let mut app = renaming("Отчёт.docx");
+    app.send(Msg::Edit(EditMsg::Changed("Итог.docx".into())));
+    let effects = app.send(Msg::Deactivated);
+    assert!(effects.contains(&rename_to("Итог.docx")));
+    assert_eq!((app.s.open.clone(), app.s.menu.clone()), (None, None));
+}
+
+#[test]
+fn switching_to_another_application_closes_settings_and_lets_the_panel_hide() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.settings_action("Закрыть Loftbar");
+    assert!(app.s.settings.is_some() && app.s.confirm.is_some() && app.s.panel_shown());
+    app.send(Msg::Deactivated);
+    assert_eq!((app.s.settings, app.s.confirm), (None, None));
+    assert!(!app.s.panel_shown(), "nothing holds the panel on screen any more");
+}
+
+// ── Scrolling ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_strip_scrolls_within_its_range() {
+    let mut app = App::with_folders(30);
+    let max = view::panel::layout(&app.s, &MonoMeasure).scroll.max;
+    assert!(max > 0.0);
+    app.send(Msg::Wheel { surface: Surface::Panel, delta: 120.0 });
+    assert_eq!(app.s.strip_scroll, 120.0);
+    app.send(Msg::Wheel { surface: Surface::Panel, delta: 1e6 });
+    assert_eq!(app.s.strip_scroll, max);
+    app.send(Msg::Wheel { surface: Surface::Panel, delta: -1e6 });
+    assert_eq!(app.s.strip_scroll, 0.0);
+}
+
+#[test]
+fn the_wheel_can_be_switched_off_and_arrows_page_instead() {
+    let mut app = App::with_folders(30);
+    app.s.behavior.wheel = false;
+    app.send(Msg::Wheel { surface: Surface::Panel, delta: 120.0 });
+    assert_eq!(app.s.strip_scroll, 0.0);
+    app.click(Target::StripNext);
+    let page = view::panel::layout(&app.s, &MonoMeasure).scroll.page;
+    assert_eq!(app.s.strip_scroll, 0.7 * page);
+    app.click(Target::StripPrev);
+    assert_eq!(app.s.strip_scroll, 0.0);
+}
+
+#[test]
+fn opening_a_folder_scrolled_out_of_sight_brings_its_tab_into_view() {
+    let mut app = App::with_folders(30);
+    app.click(Target::ListAll);
+    app.pick("Папка 29");
+    let layout = view::panel::layout(&app.s, &MonoMeasure);
+    let tab = layout.tab_rect(TabId(29), app.s.strip_scroll).expect("tab");
+    assert!(app.s.strip_scroll > 0.0);
+    assert!(tab.x >= layout.strip.x && tab.right() <= layout.strip.right());
+}
+
+#[test]
+fn a_long_folder_scrolls_and_a_shrinking_one_pulls_the_scroll_back() {
+    let mut app = App::new();
+    app.open_with(WORK, (0..200).map(|n| file(&format!("{n:03}.txt"))).collect());
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 1e6 });
+    let max = view::flyout::scroll_info(&app.s, &MonoMeasure).max;
+    assert!(max > 0.0 && app.open().scroll == max);
+    app.list(vec![file("only.txt")]);
+    assert_eq!(app.open().scroll, 0.0);
+}
+
+#[test]
+fn the_settings_window_and_long_menus_scroll_too() {
+    let mut app = App::with_folders(40);
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Behavior));
+    app.send(Msg::Wheel { surface: Surface::Settings, delta: 60.0 });
+    assert_eq!(app.s.settings_scroll, 60.0);
+    app.click(Target::SettingsTab(SettingsTab::About));
+    assert_eq!(app.s.settings_scroll, 0.0, "a new tab starts at its top");
+
+    app.click(Target::ListAll);
+    app.send(Msg::Wheel { surface: Surface::Menu, delta: 1e6 });
+    let max = view::menu::scroll_info(&app.s, &MonoMeasure).max;
+    assert!(max > 0.0);
+    assert_eq!(app.s.menu.as_ref().map(|m| m.scroll), Some(max));
+}
+
+// ── Settings ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_gear_toggles_the_settings_window_and_remembers_the_tab() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    assert_eq!(app.s.settings, Some(SettingsTab::General));
+    app.click(Target::SettingsTab(SettingsTab::About));
+    app.click(Target::Gear);
+    assert_eq!(app.s.settings, None);
+    app.click(Target::Gear);
+    assert_eq!(app.s.settings, Some(SettingsTab::About));
+}
+
+#[test]
+fn the_panel_menu_opens_settings_on_the_folders_tab() {
+    let mut app = App::new();
+    app.context(Target::Panel);
+    app.pick("Управление папками");
+    assert_eq!(app.s.settings, Some(SettingsTab::Folders));
+}
+
+#[test]
+fn a_switch_flips_its_setting_and_saves() {
+    let mut app = App::new();
+    assert!(app.s.behavior.names);
+    let effects = app.click(Target::Switch(SwitchKey::Names));
+    assert!(!app.s.behavior.names);
+    assert!(effects.contains(&Effect::SaveConfig));
+}
+
+#[test]
+fn every_behaviour_switch_is_wired_to_its_own_setting() {
+    let read = |b: &Behavior| [b.names, b.wheel, b.arrows, b.list, b.auto_hide, b.hover_open, b.motion, b.gear, b.confirm_delete];
+    let keys = [
+        SwitchKey::Names,
+        SwitchKey::Wheel,
+        SwitchKey::Arrows,
+        SwitchKey::List,
+        SwitchKey::AutoHide,
+        SwitchKey::HoverOpen,
+        SwitchKey::Motion,
+        SwitchKey::Gear,
+        SwitchKey::ConfirmDelete,
+    ];
+    for (index, key) in keys.into_iter().enumerate() {
+        let mut app = App::new();
+        let before = read(&app.s.behavior);
+        app.click(Target::Switch(key));
+        let after = read(&app.s.behavior);
+        let changed: Vec<usize> = (0..before.len()).filter(|i| before[*i] != after[*i]).collect();
+        assert_eq!(changed, [index], "{key:?}");
+    }
+}
+
+#[test]
+fn windows_settings_are_changed_through_effects_not_saved_in_the_file() {
+    let mut app = App::new();
+    assert_eq!(app.click(Target::Switch(SwitchKey::TaskbarAutoHide)), vec![Effect::SetTaskbarAutoHide(true)]);
+    assert_eq!(app.click(Target::Switch(SwitchKey::Autostart)), vec![Effect::SetAutostart(true)]);
+    assert_eq!(app.click(Target::Switch(SwitchKey::Autostart)), vec![Effect::SetAutostart(false)]);
+    assert!(!app.saved());
+}
+
+#[test]
+fn choosing_a_theme_brings_its_own_glass() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::Theme, 1));
+    assert_eq!((app.s.look.theme, app.s.look.bar_opacity.get(), app.s.look.blur.get()), (Theme::Dark, 62, 28));
+    app.click(Target::Seg(SegKey::Theme, 2));
+    assert_eq!(app.s.look.theme, Theme::Dark, "an option that does not exist changes nothing");
+    app.click(Target::Seg(SegKey::Theme, 0));
+    assert_eq!((app.s.look.theme, app.s.look.bar_opacity.get(), app.s.look.blur.get()), (Theme::System, 82, 48));
+}
+
+#[test]
+fn a_material_sets_opacity_and_blur_together() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::Material, 3));
+    let look = &app.s.look;
+    assert_eq!((look.bar_opacity.get(), look.win_opacity.get(), look.blur.get()), (100, 100, 0));
+}
+
+#[test]
+fn position_shape_size_and_alignment_follow_their_controls() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::Position, 2));
+    app.click(Target::Seg(SegKey::Shape, 1));
+    app.click(Target::Seg(SegKey::FolderSize, 1));
+    app.click(Target::Seg(SegKey::Align, 1));
+    assert_eq!((app.s.look.position, app.s.look.shape), (Position::Right, Shape::Island));
+    assert!(app.s.behavior.stretch);
+    assert_eq!(app.s.behavior.align, Align::Center);
+
+    app.click(Target::Seg(SegKey::Position, 1));
+    app.click(Target::Seg(SegKey::Shape, 0));
+    app.click(Target::Seg(SegKey::FolderSize, 0));
+    app.click(Target::Seg(SegKey::Align, 0));
+    assert_eq!((app.s.look.position, app.s.look.shape), (Position::Left, Shape::Bar));
+    assert!(!app.s.behavior.stretch);
+    assert_eq!(app.s.behavior.align, Align::Left);
+    app.click(Target::Seg(SegKey::Position, 0));
+    assert_eq!(app.s.look.position, Position::Top);
+}
+
+#[test]
+fn swatches_pick_tint_and_accent() {
+    let mut app = App::new();
+    app.click(Target::Swatch(SwatchKey::Tint, 3));
+    app.click(Target::Swatch(SwatchKey::Accent, 2));
+    app.click(Target::Swatch(SwatchKey::Accent, 99));
+    assert_eq!((app.s.look.tint, app.s.look.accent), (Tint::Ocean, Accent::Mint));
+}
+
+#[test]
+fn dragging_a_slider_sets_its_value_in_steps() {
+    let mut app = App::new();
+    app.send(Msg::Drag { target: Target::Range(RangeKey::BarHeight), fraction: 0.5, spot: Point::default() });
+    assert_eq!(app.s.look.bar_height.get(), 56);
+    app.send(Msg::Drag { target: Target::Range(RangeKey::Blur), fraction: 2.0, spot: Point::default() });
+    assert_eq!(app.s.look.blur.get(), 60);
+    assert!(app.saved());
+}
+
+#[test]
+fn every_slider_is_wired_to_its_own_setting() {
+    let read = |l: &Look| [l.gap.get(), l.bar_opacity.get(), l.win_opacity.get(), l.blur.get(), l.radius.get(), l.bar_height.get()];
+    let keys = [RangeKey::Gap, RangeKey::BarOpacity, RangeKey::WinOpacity, RangeKey::Blur, RangeKey::Radius, RangeKey::BarHeight];
+    for (index, key) in keys.into_iter().enumerate() {
+        let mut app = App::new();
+        let before = read(&app.s.look);
+        app.send(Msg::Drag { target: Target::Range(key), fraction: 1.0, spot: Point::default() });
+        let after = read(&app.s.look);
+        let changed: Vec<usize> = (0..before.len()).filter(|i| before[*i] != after[*i]).collect();
+        assert_eq!(changed, [index], "{key:?}");
+    }
+}
+
+#[test]
+fn clicking_a_slider_track_jumps_to_that_point() {
+    let mut app = App::new();
+    let track = Rect::new(200.0, 100.0, 150.0, 24.0);
+    let at = Point::new(200.0 + 150.0 * 0.25, 110.0);
+    app.send(Msg::Pointer(Pointer { kind: PointerKind::Click, target: Target::Range(RangeKey::Radius), at, rect: track }));
+    assert_eq!(app.s.look.radius.get(), 6);
+}
+
+#[test]
+fn reset_restores_defaults_and_can_be_undone() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::Position, 1));
+    app.click(Target::Switch(SwitchKey::Motion));
+    let changed = (app.s.look.clone(), app.s.behavior.clone());
+    app.settings_action("Сбросить настройки");
+    assert_eq!((app.s.look.clone(), app.s.behavior.clone()), changed, "nothing is reset before the answer");
+    app.agree();
+    assert_eq!((app.s.look.clone(), app.s.behavior.clone()), (Look::default(), Behavior::default()));
+    assert_eq!(app.s.folders.len(), 3, "folders are not settings to reset");
+    app.click(Target::Undo);
+    assert_eq!((app.s.look.clone(), app.s.behavior.clone()), changed);
+}
+
+#[test]
+fn the_saved_configuration_reflects_the_state() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::Position, 1));
+    app.click(Target::FolderPin(WORK));
+    let cfg = app.s.config();
+    assert_eq!(cfg.look.position, Position::Left);
+    let pinned: Vec<_> = cfg.folders.iter().map(|f| (f.title.as_str(), f.pinned)).collect();
+    assert_eq!(pinned, [("Игры", true), ("Работа", false), ("Медиа", true)]);
+    assert_eq!(AppState::new(Config::from_toml(&cfg.to_toml()).expect("valid"), app.s.screen, Lang::Ru).config(), cfg);
+}
+
+#[test]
+fn the_settings_buttons_ask_the_shell_for_what_they_name() {
+    let mut app = App::new();
+    assert_eq!(app.click(Target::Button(ButtonKey::PickFolder)), vec![Effect::PickFolder]);
+    assert_eq!(app.settings_action("Экспорт настроек"), vec![Effect::ExportConfig]);
+    assert_eq!(app.settings_action("Импорт настроек"), vec![Effect::ImportConfig]);
+    assert_eq!(app.click(Target::Button(ButtonKey::Website)), vec![Effect::OpenWebsite]);
+    assert_eq!(
+        app.click(Target::Button(ButtonKey::NewPanelFolder)),
+        vec![Effect::Fs(FsRequest::CreatePanelFolder { name: "Новая папка".into() })]
+    );
+}
+
+// ── The outside world ───────────────────────────────────────────────────────────
+
+#[test]
+fn a_change_of_windows_colours_recolours_the_system_theme() {
+    let mut app = App::new();
+    let pink = crate::color::Rgba::rgb(255, 120, 200);
+    assert_ne!(app.s.palette().accent, pink);
+    app.send(Msg::SystemLook(SystemLook { accent_light: pink, ..SystemLook::default() }));
+    assert_eq!(app.s.palette().accent, pink);
+}
+
+#[test]
+fn the_screen_and_taskbar_are_taken_from_the_shell() {
+    let mut app = App::new();
+    app.send(Msg::Screen { size: Size::new(1920.0, 1080.0), taskbar: 48.0 });
+    app.s.look.position = Position::Left;
+    assert_eq!(view::panel::layout(&app.s, &MonoMeasure).window.h, 1080.0 - 48.0);
+}
+
+#[test]
+fn folder_counts_and_system_toggles_arrive_from_the_shell() {
+    let mut app = App::new();
+    app.send(Msg::Counted { tab: WORK, found: Found::Holds(6), id: None, again: false });
+    assert_eq!(app.s.folder(WORK).and_then(|f| f.count), Some(6));
+    app.send(Msg::Toggles(SystemToggles { taskbar_auto_hide: true, autostart: true }));
+    assert!(app.s.toggles.taskbar_auto_hide && app.s.toggles.autostart);
+}
+
+#[test]
+fn how_long_the_pointer_must_rest_at_the_edge_is_the_users_to_set() {
+    let mut app = App::new();
+    app.send(Msg::Drag { target: Target::Range(RangeKey::RevealDelay), fraction: 0.5, spot: Point::default() });
+    assert_eq!(app.s.behavior.reveal_ms(), 1000);
+    assert_eq!(app.send(Msg::PanelHover(true)), vec![Effect::Timer(TimerId::Reveal, 1000)]);
+    assert!(app.saved());
+    assert_eq!(app.s.config().behavior.reveal_delay.get(), 100);
+
+    // Leaving before the wait is over calls the panel off, as before.
+    assert_eq!(app.send(Msg::PanelHover(false)), vec![Effect::CancelTimer(TimerId::Reveal)]);
+    app.send(Msg::Timer(TimerId::Reveal));
+    assert!(!app.s.panel_shown());
+}
+
+// ── Being looked for ────────────────────────────────────────────────────────────
+
+#[test]
+fn starting_the_program_again_brings_up_its_settings_and_the_panel_with_them() {
+    let mut app = App::new();
+    assert!(!app.s.panel_shown());
+    app.send(Msg::Summon);
+    assert_eq!(app.s.settings, Some(SettingsTab::General));
+    assert!(app.s.panel_shown(), "a panel that hides is on screen while its settings are");
+    app.click(Target::SettingsTab(SettingsTab::About));
+    app.send(Msg::Summon);
+    assert_eq!(app.s.settings, Some(SettingsTab::About), "already open: left as it is");
+}
+
+// ── Questions ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_question_can_be_declined_and_then_nothing_happens() {
+    let mut app = App::new();
+    app.settings_action("Закрыть Loftbar");
+    assert_eq!(app.s.confirm, Some(Confirm::Quit));
+    assert!(app.click(Target::ConfirmNo).is_empty());
+    assert_eq!(app.s.confirm, None);
+    assert!(app.agree().is_empty(), "a late yes answers nothing");
+}
+
+#[test]
+fn clicking_past_a_question_or_pressing_escape_declines_it() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.settings_action("Сбросить настройки");
+    assert!(app.click(Target::Switch(SwitchKey::Motion)).is_empty());
+    assert_eq!(app.s.confirm, None);
+    assert!(app.s.behavior.motion, "the click that declined did nothing else");
+
+    app.settings_action("Сбросить настройки");
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.confirm, None);
+    assert!(app.s.settings.is_some(), "escape put away the question, not the window behind it");
+}
+
+// ── Icons ───────────────────────────────────────────────────────────────────────
+
+fn icon_index(icon: Icon) -> usize {
+    Icon::FOLDER.iter().position(|i| *i == icon).expect("a folder icon")
+}
+
+#[test]
+fn a_panel_folder_gets_the_icon_picked_for_it() {
+    let mut app = App::new();
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    assert_eq!(app.s.menu.as_ref().map(|m| m.kind.clone()), Some(MenuKind::Icons(IconFor::Tab(WORK))));
+    app.click(Target::IconChoice(icon_index(Icon::Star)));
+    assert_eq!(app.s.folder(WORK).map(|f| f.icon), Some(Icon::Star));
+    assert!(app.s.menu.is_none() && app.saved());
+    assert_eq!(app.s.config().folders[1].icon, Some(Icon::Star));
+}
+
+#[test]
+fn the_icon_picker_opens_from_the_folder_list_too() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::FolderIcon(GAMES));
+    app.click(Target::IconChoice(icon_index(Icon::Trophy)));
+    assert_eq!(app.s.folder(GAMES).map(|f| f.icon), Some(Icon::Trophy));
+    assert!(app.s.settings.is_some(), "the settings window stays");
+}
+
+#[test]
+fn a_folder_inside_a_folder_can_wear_an_icon_of_its_own() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert!(app.labels_of_item("Отчёт.docx").iter().all(|l| l != "Значок…"), "files wear the icon of their kind");
+    app.item_menu("Архив", "Значок…");
+    app.click(Target::IconChoice(icon_index(Icon::Archive)));
+    let dir = app.s.open_dir().expect("open");
+    assert_eq!(app.s.icon_of(&dir, &dir_entry("Архив"), Icon::Work), Icon::Archive);
+    assert_eq!(app.s.config().icons, vec![IconChoice { path: "C:\\Работа\\Архив".into(), icon: Icon::Archive, picture: None }]);
+
+    // Back to the plain folder: the choice is forgotten rather than stored.
+    app.item_menu("Архив", "Значок…");
+    app.click(Target::IconChoice(icon_index(Icon::Dir)));
+    assert!(app.s.config().icons.is_empty());
+}
+
+fn dir_entry(name: &str) -> Entry {
+    dir(name)
+}
+
+impl App {
+    fn labels_of_item(&mut self, name: &str) -> Vec<String> {
+        self.context(Target::Item(name.into()));
+        let labels = self.labels();
+        self.send(Msg::Dismiss);
+        labels
+    }
+}
+
+#[test]
+fn icon_choices_survive_a_restart() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Архив", "Значок…");
+    app.click(Target::IconChoice(icon_index(Icon::Star)));
+    let restarted = AppState::new(Config::from_toml(&app.s.config().to_toml()).expect("valid"), app.s.screen, Lang::Ru);
+    assert_eq!(restarted.icon_of(Path::new("c:\\работа"), &dir("Архив"), Icon::Work), Icon::Star, "paths compare without case");
+}
+
+// ── Icon colour ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn icons_pick_their_own_colour_until_one_is_chosen() {
+    let mut app = App::new();
+    assert_eq!(app.s.look.icon_color, IconColor::Auto);
+    let auto = app.s.palette().icon;
+    app.click(Target::Seg(SegKey::IconColor, 1));
+    assert_eq!(app.s.look.icon_color, IconColor::Custom(auto), "the own colour starts from what was on screen");
+    let marks = |app: &App| match app.s.menu.as_ref().map(|m| &m.kind) {
+        Some(MenuKind::Colors { what: ColorFor::Icons, hsv, typing: None }) => *hsv,
+        other => panic!("no colour picker: {other:?}"),
+    };
+    assert_eq!(marks(&app).color(), auto, "the marks stand on the colour in use");
+
+    // Full strength, full brightness, and the hue a third of the way along: green.
+    app.send(Msg::Drag { target: Target::ColorSpot, fraction: 1.0, spot: Point::new(1.0, 0.0) });
+    app.send(Msg::Drag { target: Target::ColorHue, fraction: 1.0 / 3.0, spot: Point::new(1.0 / 3.0, 0.5) });
+    assert_eq!(app.s.palette().icon, Rgba::rgb(0, 255, 0));
+    // Down into black the hue is lost from the colour, and kept by the picker.
+    app.send(Msg::Drag { target: Target::ColorSpot, fraction: 1.0, spot: Point::new(1.0, 1.0) });
+    assert_eq!((app.s.palette().icon, marks(&app).h), (Rgba::BLACK, 120.0));
+    assert!(app.s.menu.is_some() && app.saved(), "the picker stays open to try another");
+
+    app.send(Msg::Dismiss);
+    app.click(Target::Seg(SegKey::IconColor, 0));
+    assert_eq!((app.s.look.icon_color, app.s.palette().icon), (IconColor::Auto, auto));
+}
+
+#[test]
+fn a_colour_can_be_typed_as_hex_or_rgb() {
+    let mut app = App::new();
+    app.click(Target::Seg(SegKey::IconColor, 1));
+    app.click(Target::ColorField);
+    app.send(Msg::Edit(EditMsg::Changed("#FF80".into())));
+    assert_ne!(app.s.palette().icon, Rgba::rgb(255, 128, 0), "half a colour changes nothing");
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert!(matches!(app.s.menu.as_ref().map(|m| &m.kind), Some(MenuKind::Colors { typing: Some(_), .. })), "the field waits for a colour");
+
+    app.send(Msg::Edit(EditMsg::Changed("#FF8000".into())));
+    assert_eq!(app.s.palette().icon, Rgba::rgb(255, 128, 0), "applied as soon as it reads as a colour");
+    app.send(Msg::Edit(EditMsg::Changed("rgb(10, 20, 30)".into())));
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(app.s.look.icon_color, IconColor::Custom(Rgba::rgb(10, 20, 30)));
+    let marks = Hsv::of(Rgba::rgb(10, 20, 30));
+    assert_eq!(app.s.menu.as_ref().map(|m| m.kind.clone()), Some(MenuKind::Colors { what: ColorFor::Icons, hsv: marks, typing: None }));
+    assert_eq!(app.s.config().look.icon_color, IconColor::Custom(Rgba::rgb(10, 20, 30)));
+}
+
+#[test]
+fn the_tint_and_the_accent_can_be_any_colour_and_a_colour_on_offer_takes_its_place_again() {
+    let mut app = App::new();
+    app.s.look.theme = Theme::Dark;
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Look));
+    let offered = app.s.palette().tint;
+    app.click(Target::Swatch(SwatchKey::Tint, Tint::ALL.len() as u8));
+    assert!(matches!(app.s.menu.as_ref().map(|m| &m.kind), Some(MenuKind::Colors { what: ColorFor::Tint, .. })));
+    assert_eq!((app.s.look.tint_own, app.s.palette().tint), (None, offered), "opening the picker changes nothing");
+
+    app.send(Msg::Drag { target: Target::ColorHue, fraction: 0.0, spot: Point::default() });
+    app.send(Msg::Drag { target: Target::ColorSpot, fraction: 1.0, spot: Point::new(1.0, 0.75) });
+    assert_eq!(app.s.palette().tint, Rgba::rgb(64, 0, 0));
+    assert_eq!(app.s.config().look.tint_own, Some(Hex(Rgba::rgb(64, 0, 0))));
+    let scene = view::settings::build(&app.s, &MonoMeasure).expect("settings").scene;
+    assert!(
+        scene.nodes.iter().any(|n| matches!(n.paint, Paint::Fill { color, .. } if color == Rgba::rgb(64, 0, 0))),
+        "shown among the tints"
+    );
+
+    app.send(Msg::Dismiss);
+    app.click(Target::Swatch(SwatchKey::Accent, Accent::ALL.len() as u8));
+    app.click(Target::ColorField);
+    app.send(Msg::Edit(EditMsg::Changed("#00FF80".into())));
+    assert_eq!(app.s.look.accent_own, Some(Hex(Rgba::rgb(0, 255, 128))));
+
+    app.send(Msg::Dismiss);
+    app.click(Target::Swatch(SwatchKey::Tint, 1));
+    app.click(Target::Swatch(SwatchKey::Accent, 2));
+    assert_eq!((app.s.look.tint, app.s.look.tint_own), (Tint::Graphite, None));
+    assert_eq!((app.s.look.accent, app.s.look.accent_own), (Accent::Mint, None));
+}
+
+#[test]
+fn the_interface_can_be_written_in_any_font_there_is() {
+    let mut app = App::new();
+    app.send(Msg::Fonts { all: vec!["Arial".into(), "Inter".into(), "Tahoma".into()], fetched: vec!["Inter".into()] });
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Look));
+    app.click(Target::Button(ButtonKey::Font));
+    assert_eq!(menu_items(&app.s).len(), 4, "the standard one, and every family");
+    app.pick("Tahoma");
+    assert_eq!((app.s.config().look.font.as_deref(), app.s.config().look.font_fetched), (Some("Tahoma"), false));
+    app.click(Target::Button(ButtonKey::Font));
+    app.pick("Inter");
+    assert_eq!((app.s.look.font.as_deref(), app.s.look.font_fetched), (Some("Inter"), true), "one that was fetched is known as such");
+    app.click(Target::Button(ButtonKey::Font));
+    app.pick("Стандартный");
+    assert_eq!((app.s.look.font.clone(), app.s.look.font_fetched), (None, false));
+}
+
+#[test]
+fn a_font_is_fetched_from_google_fonts_by_a_link_typed_into_a_field() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Look));
+    app.click(Target::Button(ButtonKey::FetchFont));
+    app.send(Msg::Edit(EditMsg::Changed("  https://fonts.google.com/specimen/Inter  ".into())));
+    let effects = app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(effects, vec![Effect::FetchFont("https://fonts.google.com/specimen/Inter".into())]);
+    assert!(app.s.menu.is_none() && app.s.font_busy);
+    app.click(Target::Button(ButtonKey::FetchFont));
+    assert!(app.s.menu.is_none(), "one font at a time");
+
+    app.send(Msg::Fonts { all: vec!["Inter".into()], fetched: vec!["Inter".into()] });
+    app.send(Msg::FontFetched(Ok("Inter".into())));
+    assert_eq!((app.s.look.font.as_deref(), app.s.look.font_fetched, app.s.font_busy), (Some("Inter"), true, false));
+    assert_eq!(app.toast_text(), "Шрифт установлен: Inter");
+    assert!(app.saved());
+
+    app.click(Target::Button(ButtonKey::FetchFont));
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert!(app.s.menu.is_none() && !app.s.font_busy, "an empty field asks for nothing");
+    app.send(Msg::FontFetched(Err(Failure::FontNotFetched)));
+    assert_eq!(app.toast_text(), "Не удалось скачать шрифт");
+}
+
+#[test]
+fn settings_from_another_machine_have_their_font_fetched_again_once() {
+    let mut cfg = Config::default();
+    (cfg.look.font, cfg.look.font_fetched) = (Some("Inter".into()), true);
+    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
+    let asked = app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() });
+    assert_eq!(asked, vec![Effect::FetchFont("Inter".into())]);
+    app.send(Msg::FontFetched(Err(Failure::FontNotFetched)));
+    assert!(app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() }).is_empty(), "asked once, not at every turn");
+    assert_eq!(app.s.look.font.as_deref(), Some("Inter"), "the choice is kept for when the font can be had");
+
+    // A font of the system that is missing here is nobody's to fetch.
+    let mut cfg = Config::default();
+    cfg.look.font = Some("Some Corporate Sans".into());
+    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
+    assert!(app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() }).is_empty());
+}
+
+// ── Language ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_interface_speaks_the_chosen_language_at_once() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::Button(ButtonKey::Language));
+    assert!(app.labels().contains(&"Как в Windows".to_owned()) && app.labels().contains(&"Deutsch".to_owned()));
+    app.pick("English");
+    assert_eq!(app.s.language, Language::En);
+    app.context(Target::Panel);
+    assert!(app.labels().contains(&"Add a folder…".to_owned()));
+    assert!(app.saved());
+    assert_eq!(app.s.config().language, Language::En);
+}
+
+#[test]
+fn following_windows_means_its_language() {
+    let mut app = App::new();
+    app.s.system_lang = Lang::De;
+    app.context(Target::Panel);
+    assert!(app.labels().contains(&"Leisteneinstellungen".to_owned()), "{:?}", app.labels());
+}
+
+// ── Carrying folders ────────────────────────────────────────────────────────────
+
+fn tab_slot(app: &App, id: TabId) -> Slot {
+    view::panel::slots(&app.s, &MonoMeasure).into_iter().find(|slot| slot.id == id).expect("on the panel")
+}
+
+fn grab_tab(app: &mut App, id: TabId) -> Slot {
+    let slot = tab_slot(app, id);
+    let rect = Rect::new(slot.start, 2.0, slot.len, 44.0);
+    app.send(Msg::Grab { surface: Surface::Panel, target: Target::Tab(id), at: Point::new(slot.start + 10.0, 20.0), rect });
+    slot
+}
+
+#[test]
+fn a_folder_dragged_past_its_neighbour_takes_its_place() {
+    let mut app = App::new();
+    let games = grab_tab(&mut app, GAMES);
+    assert!(app.s.panel_shown() && app.s.busy(), "the panel stays out while a folder is in hand");
+    let work = tab_slot(&app, WORK);
+
+    // Not yet past the middle of the neighbour: the order holds.
+    app.send(Msg::Carry { at: Point::new(games.start + 10.0 + 20.0, 20.0) });
+    assert_eq!(order(&app), ["Игры", "Работа", "Медиа"]);
+
+    // Its middle crosses the neighbour's middle.
+    let travel = work.start + work.len / 2.0 - (games.start + games.len / 2.0) + 2.0;
+    app.send(Msg::Carry { at: Point::new(games.start + 10.0 + travel, 20.0) });
+    assert_eq!(order(&app), ["Работа", "Игры", "Медиа"]);
+    assert!(!app.saved(), "saved once, when the folder is let go");
+
+    app.send(Msg::Release);
+    assert_eq!(app.s.drag, None);
+    assert!(app.saved());
+}
+
+#[test]
+fn a_folder_can_be_dragged_to_either_end() {
+    let mut app = App::new();
+    grab_tab(&mut app, GAMES);
+    app.send(Msg::Carry { at: Point::new(5000.0, 20.0) });
+    assert_eq!(order(&app), ["Работа", "Медиа", "Игры"]);
+    app.send(Msg::Carry { at: Point::new(-5000.0, 20.0) });
+    assert_eq!(order(&app), ["Игры", "Работа", "Медиа"]);
+}
+
+#[test]
+fn dragging_on_the_panel_can_be_switched_off() {
+    let mut app = App::new();
+    app.click(Target::Switch(SwitchKey::DragReorder));
+    grab_tab(&mut app, GAMES);
+    assert_eq!(app.s.drag, None);
+}
+
+#[test]
+fn a_side_panel_is_dragged_along_its_height() {
+    let mut app = App::new();
+    app.s.look.position = Position::Left;
+    let slot = tab_slot(&app, GAMES);
+    let rect = Rect::new(4.0, slot.start, 168.0, slot.len);
+    app.send(Msg::Grab { surface: Surface::Panel, target: Target::Tab(GAMES), at: Point::new(20.0, slot.start + 5.0), rect });
+    app.send(Msg::Carry { at: Point::new(20.0, 5000.0) });
+    assert_eq!(order(&app), ["Работа", "Медиа", "Игры"]);
+}
+
+#[test]
+fn folders_are_reordered_in_the_settings_list_whatever_the_panel_switch_says() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Folders));
+    app.click(Target::Switch(SwitchKey::DragReorder));
+    let slots = view::settings::folder_slots(&app.s, &MonoMeasure);
+    let rect = Rect::new(16.0, slots[2].start, 300.0, slots[2].len);
+    app.send(Msg::Grab {
+        surface: Surface::Settings,
+        target: Target::FolderRow(TabId(2)),
+        at: Point::new(60.0, slots[2].start + 8.0),
+        rect,
+    });
+    app.send(Msg::Carry { at: Point::new(60.0, slots[0].start) });
+    assert_eq!(order(&app), ["Медиа", "Игры", "Работа"]);
+    app.send(Msg::Release);
+    assert!(app.s.settings.is_some() && app.saved());
+}
+
+#[test]
+fn letting_go_elsewhere_or_pressing_escape_ends_the_drag() {
+    let mut app = App::new();
+    grab_tab(&mut app, GAMES);
+    app.send(Msg::Dismiss);
+    assert_eq!(app.s.drag, None);
+    grab_tab(&mut app, GAMES);
+    app.send(Msg::Deactivated);
+    assert_eq!(app.s.drag, None);
+}
+
+// ── Dropping from outside ───────────────────────────────────────────────────────
+
+#[test]
+fn folders_dropped_on_the_panel_are_added_to_it() {
+    let mut app = App::new();
+    let effects = app.send(Msg::FoldersDropped(vec!["D:\\Музыка".into(), "C:\\Игры".into(), "D:\\Фильмы".into()]));
+    assert_eq!(order(&app), ["Работа", "Медиа", "Музыка", "Игры", "Фильмы"], "one already there moves to the end, as when pinned again");
+    assert_eq!(app.s.folders.len(), 5, "no duplicate of the folder already known");
+    assert!(effects.contains(&Effect::SaveConfig));
+    assert_eq!(app.s.folders.iter().find(|f| f.title == "Музыка").map(|f| f.icon), Some(Icon::Note));
+}
+
+// ── Import and export ───────────────────────────────────────────────────────────
+
+fn foreign_config() -> Config {
+    let mut cfg = Config { language: Language::De, ..Config::default() };
+    cfg.look.position = Position::Right;
+    cfg.behavior.motion = false;
+    cfg.folders =
+        vec![FolderConfig { path: "E:\\Neu".into(), title: "Neu".into(), icon: Some(Icon::Star), pinned: true, id: None, picture: None }];
+    cfg.icons = vec![
+        IconChoice { path: "E:\\Neu\\Unter".into(), icon: Icon::Flag, picture: None },
+        IconChoice { path: "relative".into(), icon: Icon::Flag, picture: None },
+    ];
+    cfg
+}
+
+#[test]
+fn importing_replaces_settings_and_folders_and_can_be_undone() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let before = app.s.config();
+    app.send(Msg::Imported(Some(foreign_config())));
+    assert_eq!(order(&app), ["Neu"]);
+    assert_eq!((app.s.language, app.s.look.position, app.s.behavior.motion), (Language::De, Position::Right, false));
+    assert_eq!(app.s.icon_choices.len(), 1, "a choice for a relative path is dropped");
+    assert_eq!(app.s.open, None, "the open window named a folder that is gone");
+    assert_eq!(app.toast_text(), "Einstellungen importiert", "in the language just imported");
+    assert!(app.saved() && app.effects.contains(&Effect::CountDir { tab: TabId(0), dir: "E:\\Neu".into(), id: None, again: false }));
+
+    app.click(Target::Undo);
+    assert_eq!(app.s.config(), before);
+}
+
+#[test]
+fn a_file_that_is_not_settings_changes_nothing() {
+    let mut app = App::new();
+    let before = app.s.config();
+    app.send(Msg::Imported(None));
+    assert_eq!(app.s.config(), before);
+    assert_eq!(app.toast_text(), "Файл настроек не удалось прочитать");
+    assert!(app.s.toast.as_ref().is_some_and(|t| t.undo.is_none()));
+}
+
+#[test]
+fn a_finished_export_is_announced() {
+    let mut app = App::new();
+    app.send(Msg::Exported(true));
+    assert_eq!(app.toast_text(), "Настройки сохранены в файл");
+    app.s.toast = None;
+    app.send(Msg::Exported(false));
+    assert_eq!(app.s.toast, None, "the shell says what went wrong itself");
+}
+
+#[test]
+fn the_shell_can_say_something_in_its_own_words() {
+    let mut app = App::new();
+    app.send(Msg::Notice("Не удалось открыть: нет программы".into()));
+    assert_eq!(app.toast_text(), "Не удалось открыть: нет программы");
+}
+
+// ── Updates ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_application_looks_for_a_new_version_when_it_starts_and_then_now_and_again() {
+    let mut app = App::new();
+    let effects = app.send(Msg::Started);
+    assert!(effects.contains(&Effect::CheckUpdate { manual: false }));
+    assert!(effects.contains(&Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS)));
+    assert_eq!(app.s.update, UpdateState::Unknown, "a quiet look does not say it is looking");
+    let again = app.send(Msg::Timer(TimerId::UpdateCheck));
+    assert_eq!(again, vec![Effect::CheckUpdate { manual: false }, Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS)]);
+}
+
+#[test]
+fn with_the_daily_check_off_it_looks_only_when_asked() {
+    let mut app = App::new();
+    app.s.behavior.check_updates = false;
+    assert!(!app.send(Msg::Started).contains(&Effect::CheckUpdate { manual: false }));
+    assert_eq!(app.send(Msg::Timer(TimerId::UpdateCheck)), vec![Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS)]);
+    assert_eq!(app.click(Target::Button(ButtonKey::Update)), vec![Effect::CheckUpdate { manual: true }]);
+    assert_eq!(app.s.update, UpdateState::Checking);
+    assert!(app.click(Target::Button(ButtonKey::Update)).is_empty(), "one check at a time");
+}
+
+#[test]
+fn a_new_version_waits_for_the_user_unless_updates_are_automatic() {
+    let mut app = App::new();
+    assert!(app.send(Msg::UpdateFound(Some("1.2.3".into()))).is_empty());
+    assert_eq!(app.s.update, UpdateState::Available("1.2.3".into()));
+    assert_eq!(app.click(Target::Button(ButtonKey::Update)), vec![Effect::InstallUpdate]);
+    assert_eq!(app.s.update, UpdateState::Downloading("1.2.3".into()));
+
+    let mut auto = App::new();
+    auto.s.behavior.auto_update = true;
+    assert_eq!(auto.send(Msg::UpdateFound(Some("1.2.3".into()))), vec![Effect::InstallUpdate]);
+}
+
+#[test]
+fn a_version_already_found_is_not_looked_for_again_behind_the_users_back() {
+    let mut app = App::new();
+    app.send(Msg::UpdateFound(Some("1.2.3".into())));
+    assert_eq!(app.send(Msg::Timer(TimerId::UpdateCheck)), vec![Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS)]);
+    assert_eq!(app.s.update, UpdateState::Available("1.2.3".into()));
+}
+
+#[test]
+fn switching_automatic_updates_on_installs_the_version_already_found() {
+    let mut app = App::new();
+    app.send(Msg::UpdateFound(Some("1.2.3".into())));
+    assert!(app.click(Target::Switch(SwitchKey::AutoUpdate)).contains(&Effect::InstallUpdate));
+}
+
+#[test]
+fn no_news_and_bad_news_are_both_told() {
+    let mut app = App::new();
+    app.send(Msg::UpdateFound(None));
+    assert_eq!(app.s.update, UpdateState::Current);
+    app.send(Msg::UpdateFailed("нет сети".into()));
+    assert_eq!(app.s.update, UpdateState::Failed("нет сети".into()));
+    assert_eq!(app.click(Target::Button(ButtonKey::Update)), vec![Effect::CheckUpdate { manual: true }], "and can be tried again");
+}
+
+#[test]
+fn an_automatic_update_restarts_only_when_nothing_is_open() {
+    let mut app = App::new();
+    app.s.behavior.auto_update = true;
+    app.open_with(WORK, work_files());
+    app.send(Msg::UpdateFound(Some("1.2.3".into())));
+    assert!(!app.send(Msg::UpdateInstalled).contains(&Effect::Restart), "not under the user's hands");
+    assert!(!app.send(Msg::PanelHover(true)).contains(&Effect::Restart));
+    assert_eq!(app.click(Target::Tab(WORK)), vec![Effect::Restart], "the moment the folder closes");
+    assert!(!app.send(Msg::PanelHover(false)).contains(&Effect::Restart), "once");
+}
+
+#[test]
+fn an_update_asked_for_by_hand_restarts_at_once() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.send(Msg::UpdateFound(Some("1.2.3".into())));
+    app.click(Target::Button(ButtonKey::Update));
+    assert_eq!(app.send(Msg::UpdateInstalled), vec![Effect::Restart]);
+}
+
+// ── Odds and ends ───────────────────────────────────────────────────────────────
+
+#[test]
+fn an_icon_nobody_chose_follows_the_name_and_a_chosen_one_stays() {
+    let mut app = App::new();
+    assert_eq!(app.s.folder(WORK).map(|f| (f.icon, f.own_icon)), Some((Icon::Work, false)));
+    app.context(Target::Tab(WORK));
+    app.pick("Переименовать");
+    app.send(Msg::Edit(EditMsg::Changed("Музыка".into())));
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(app.s.folder(WORK).map(|f| f.icon), Some(Icon::Note), "renamed: the icon goes with the name");
+    assert_eq!(app.s.config().folders[1].icon, None, "and nothing is written down for it");
+
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    app.click(Target::IconChoice(icon_index(Icon::Dir)));
+    app.context(Target::Tab(WORK));
+    app.pick("Переименовать");
+    app.send(Msg::Edit(EditMsg::Changed("Игры 2".into())));
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(app.s.folder(WORK).map(|f| (f.icon, f.own_icon)), Some((Icon::Dir, true)), "chosen, even if it is the plain folder");
+}
+
+#[test]
+fn things_can_be_shown_in_file_explorer() {
+    let mut app = App::new();
+    app.context(Target::Tab(GAMES));
+    assert_eq!(app.pick("Открыть в Проводнике"), vec![Effect::Open("C:\\Игры".into())]);
+    app.open_with(WORK, work_files());
+    assert_eq!(app.item_menu("Отчёт.docx", "Показать в Проводнике"), vec![Effect::Reveal("C:\\Работа\\Отчёт.docx".into())]);
+}
+
+#[test]
+fn a_scroll_bar_scrolls_its_own_surface() {
+    let mut app = App::with_folders(40);
+    app.click(Target::ListAll);
+    let max = view::menu::scroll_info(&app.s, &MonoMeasure).max;
+    assert!(max > 0.0);
+    app.send(Msg::Drag { target: Target::ScrollBar(Surface::Menu), fraction: 1.0, spot: Point::default() });
+    assert_eq!(app.s.menu.as_ref().map(|m| m.scroll), Some(max));
+    app.send(Msg::Drag { target: Target::ScrollBar(Surface::Menu), fraction: 0.0, spot: Point::default() });
+    assert_eq!(app.s.menu.as_ref().map(|m| m.scroll), Some(0.0));
+    assert!(app.s.menu.is_some(), "pressing the bar is not clicking away from the menu");
+}
+
+// ── Names the panel does not show in full ───────────────────────────────────────
+
+fn long_named() -> App {
+    let mut app = App::new();
+    app.s.folders[1].title = "Очень длинное название рабочей папки".into();
+    app
+}
+
+#[test]
+fn a_long_name_is_cut_short_on_the_panel_and_said_in_full_by_a_tooltip() {
+    let mut app = long_named();
+    let scene = view::panel::build(&app.s, &MonoMeasure).scene;
+    assert!(scene.has_text("Очень длинное название р…") && !scene.has_text("Очень длинное название рабочей папки"));
+
+    assert_eq!(app.pointer(PointerKind::Enter, Target::Tab(WORK)), vec![Effect::Timer(TimerId::Tip, TIP_MS)]);
+    assert_eq!(app.s.tip, None, "not before the pointer has rested");
+    app.send(Msg::Timer(TimerId::Tip));
+    assert_eq!(app.s.tip, Some(Tip::Name(WORK)));
+
+    assert_eq!(app.pointer(PointerKind::Enter, Target::Tab(GAMES)), vec![Effect::CancelTimer(TimerId::Tip)]);
+    assert_eq!(app.s.tip, None, "a name shown in full needs no tooltip");
+}
+
+#[test]
+fn hidden_names_are_all_said_by_tooltips() {
+    let mut app = App::new();
+    app.s.behavior.names = false;
+    app.pointer(PointerKind::Enter, Target::Tab(GAMES));
+    app.send(Msg::Timer(TimerId::Tip));
+    assert_eq!(app.s.tip, Some(Tip::Name(GAMES)));
+    app.send(Msg::PanelHover(false));
+    assert_eq!(app.s.tip, None, "gone with the pointer");
+}
+
+#[test]
+fn a_click_takes_the_tooltip_away_and_nothing_is_said_over_an_open_folder() {
+    let mut app = long_named();
+    app.pointer(PointerKind::Enter, Target::Tab(WORK));
+    app.send(Msg::Timer(TimerId::Tip));
+    app.click(Target::Tab(WORK));
+    assert_eq!(app.s.tip, None);
+    app.pointer(PointerKind::Enter, Target::Tab(WORK));
+    assert_eq!(app.s.tip_for, None, "the folder window is open: no tooltip over it");
+}
+
+#[test]
+fn the_buttons_of_a_folder_window_say_what_they_do_and_one_hint_leads_to_the_next() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    let by = Rect::new(90.0, 2.0, 44.0, 44.0);
+    assert_eq!(app.pointer(PointerKind::Enter, Target::SortButton), vec![Effect::Timer(TimerId::Tip, TIP_MS)]);
+    assert_eq!(app.s.tip, None, "not before the pointer has rested");
+    app.send(Msg::Timer(TimerId::Tip));
+    assert_eq!(app.s.tip, Some(Tip::Hint { text: "Сортировка", by }));
+
+    assert_eq!(app.pointer(PointerKind::Enter, Target::NewFolder), vec![Effect::CancelTimer(TimerId::Tip)]);
+    assert_eq!(app.s.tip, Some(Tip::Hint { text: "Новая папка", by }), "said at once: the pause was before the first");
+    app.send(Msg::PointerLeft);
+    assert_eq!((app.s.tip, app.s.tip_for), (None, None), "gone with the pointer");
+
+    app.pointer(PointerKind::Enter, Target::SearchButton);
+    app.send(Msg::Timer(TimerId::Tip));
+    assert_eq!(app.s.tip, Some(Tip::Hint { text: "Поиск", by }));
+    app.click(Target::SearchButton);
+    assert_eq!(app.s.tip, None, "a click takes it away");
+    app.pointer(PointerKind::Enter, Target::SearchButton);
+    assert_eq!(app.s.tip_for, None, "the field the words are typed in says nothing about itself");
+}
+
+#[test]
+fn a_folder_window_shows_its_entries_as_icons_large_or_as_a_table_and_remembers_which() {
+    let mut app = App::new();
+    let sized = |name: &str, size, modified| Entry {
+        size, modified, type_name: "Текстовый документ".into(), zone: 3 * 3600, ..file(name)
+    };
+    app.open_with(WORK, vec![sized("б.txt", 3_145_728, 1_757_243_100), sized("а.txt", 10, 0), dir("Я")]);
+    let scene = |app: &App| view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene;
+    let small = scene(&app).hit_rect(&Target::Item("а.txt".into()));
+
+    app.click(Target::ViewButton);
+    app.pick("Крупные значки");
+    let large = scene(&app).hit_rect(&Target::Item("а.txt".into()));
+    assert!(large.h > small.h + 40.0 && large.w > small.w, "{small:?} {large:?}");
+    assert_eq!(app.s.config().behavior.view, ViewMode::Large);
+
+    app.click(Target::ViewButton);
+    app.pick("Таблица");
+    let table = scene(&app);
+    let line = table.hit_rect(&Target::Item("б.txt".into()));
+    assert!(line.h < small.h && line.w > 500.0, "one entry to a line: {line:?}");
+    assert!(table.has_text("3,0 МБ") && table.has_text("Текстовый документ") && table.has_text("07.09.2025 14:05"), "what a table is for");
+    assert!(table.has_text("Дата изменения") && table.has_text("Размер"), "the columns are titled");
+
+    // A title orders by its column; the same title again turns the order round.
+    app.click(Target::Column(SortBy::Size));
+    assert_eq!((app.s.behavior.sort, app.s.behavior.sort_desc), (SortBy::Size, false));
+    app.click(Target::Column(SortBy::Size));
+    assert_eq!((app.s.behavior.sort, app.s.behavior.sort_desc), (SortBy::Size, true));
+    let names = app.open().shown().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names, ["Я", "б.txt", "а.txt"]);
+}
+
+#[test]
+fn each_button_of_a_folder_window_can_be_put_away() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    let shown = |app: &App, target: Target| view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene.has_hit(&target);
+    for (key, target) in [
+        (SwitchKey::SearchButton, Target::SearchButton),
+        (SwitchKey::SortButton, Target::SortButton),
+        (SwitchKey::ViewButton, Target::ViewButton),
+        (SwitchKey::NewFolderButton, Target::NewFolder),
+    ] {
+        assert!(shown(&app, target.clone()), "all are there to begin with");
+        app.click(Target::Switch(key));
+        assert!(!shown(&app, target.clone()) && app.saved());
+    }
+    // What a button did is still a key away.
+    app.key_with(Key::Char('f'), CTRL);
+    assert!(app.s.open.as_ref().is_some_and(|open| open.search.is_some()));
+}
+
+#[test]
+fn tooltips_and_shortening_can_each_be_switched_off() {
+    let mut app = long_named();
+    app.click(Target::Switch(SwitchKey::Tooltips));
+    app.pointer(PointerKind::Enter, Target::Tab(WORK));
+    assert_eq!(app.s.tip_for, None);
+
+    app.click(Target::Switch(SwitchKey::Shorten));
+    assert!(view::panel::build(&app.s, &MonoMeasure).scene.has_text("Очень длинное название рабочей папки"));
+    app.click(Target::Switch(SwitchKey::Shorten));
+    app.send(Msg::Drag { target: Target::Range(RangeKey::NameLimit), fraction: 0.0, spot: Point::default() });
+    assert_eq!(app.s.behavior.name_limit.get(), 6);
+    assert!(view::panel::build(&app.s, &MonoMeasure).scene.has_text("Очень…"));
+}
+
+// ── Searching and sorting ───────────────────────────────────────────────────────
+
+fn searching(words: &str) -> App {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::SearchButton);
+    app.send(Msg::Edit(EditMsg::Changed(words.into())));
+    app
+}
+
+fn found(names: &[&str]) -> Vec<Entry> {
+    names.iter().map(|name| file(name)).collect()
+}
+
+#[test]
+fn typing_in_the_search_field_searches_once_the_typing_pauses() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::SearchButton);
+    assert!(app.open().search.as_ref().is_some_and(|s| s.typing && s.query.is_empty()));
+    assert_eq!(app.open().shown().len(), 3, "nothing typed yet: the folder as it is");
+
+    let effects = app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    assert_eq!(effects, vec![Effect::Timer(TimerId::Search, SEARCH_PAUSE_MS)]);
+    assert!(app.open().shown().is_empty() && app.open().searched(), "searching: nothing to show yet");
+    assert_eq!(app.send(Msg::Timer(TimerId::Search)), vec![Effect::Search { dir: "C:\\Работа".into(), query: "отч".into() }]);
+
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "отч".into(), entries: found(&["Архив\\2024\\Отчёт.docx", "Отчёт.docx"])
+    });
+    let shown: Vec<_> = app.open().shown().iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(shown, ["Отчёт.docx", "Архив\\2024\\Отчёт.docx"], "of two with one name, the nearer first");
+}
+
+#[test]
+fn an_answer_to_words_since_changed_or_to_another_folder_is_dropped() {
+    let mut app = searching("отч");
+    app.send(Msg::Edit(EditMsg::Changed("отчёт".into())));
+    app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries: found(&["Отчёт.docx"]) });
+    assert_eq!(app.open().search.as_ref().and_then(|s| s.found.clone()), None);
+    app.send(Msg::Found { dir: "C:\\Игры".into(), query: "отчёт".into(), entries: found(&["x"]) });
+    assert_eq!(app.open().search.as_ref().and_then(|s| s.found.clone()), None);
+}
+
+#[test]
+fn what_a_search_found_can_be_opened_but_not_changed_from_there() {
+    let mut app = searching("отч");
+    let entries = vec![file("Архив\\2024\\Отчёт.docx"), dir("Архив\\Отчёты")];
+    app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries });
+    app.context(Target::Item("Архив\\2024\\Отчёт.docx".into()));
+    assert_eq!(app.labels(), ["Открыть", "Показать в Проводнике", "Свойства"]);
+    assert_eq!(app.pick("Показать в Проводнике"), vec![Effect::Reveal("C:\\Работа\\Архив\\2024\\Отчёт.docx".into())]);
+
+    // A folder that was found is entered where it lies, and the search is over.
+    app.click(Target::Item("Архив\\Отчёты".into()));
+    assert_eq!(app.open().rel, ["Архив", "Отчёты"]);
+    assert_eq!(app.open().search, None);
+}
+
+#[test]
+fn clearing_the_search_brings_the_folder_back_and_gives_the_search_up() {
+    let mut app = searching("отч");
+    let effects = app.click(Target::SearchClear);
+    assert!(effects.contains(&Effect::StopSearch));
+    assert_eq!((app.open().search.clone(), app.open().shown().len()), (None, 3));
+
+    // Escape puts the search away before it closes the window.
+    let mut app = searching("отч");
+    app.send(Msg::Dismiss);
+    assert!(app.s.open.as_ref().is_some_and(|o| o.search.is_none()));
+
+    // A search nobody waits for is given up, however the folder window went away.
+    let mut app = searching("отч");
+    assert!(app.click(Target::Tab(GAMES)).contains(&Effect::StopSearch), "another folder was opened");
+    let mut app = searching("отч");
+    assert!(app.send(Msg::Edit(EditMsg::Changed("  ".into()))).contains(&Effect::StopSearch), "nothing is looked for any more");
+    assert_eq!(app.send(Msg::Timer(TimerId::Search)), vec![], "and nothing is searched for");
+}
+
+#[test]
+fn a_new_folder_ends_the_search_so_that_it_can_be_seen_and_named() {
+    let mut app = searching("отч");
+    app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries: found(&["Отчёт.docx"]) });
+    let effects = app.click(Target::NewFolder);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Fs(FsRequest::MakeDir { .. }))));
+    assert_eq!(app.open().search, None);
+}
+
+#[test]
+fn a_folder_too_long_to_show_whole_is_read_again_when_the_order_changes() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    app.send(Msg::Listed { dir: "C:\\Работа".into(), result: Ok(work_files()), total: 9000 });
+    app.click(Target::SortButton);
+    assert!(app.pick("Размер").contains(&Effect::ListDir("C:\\Работа".into())));
+
+    // One that is shown whole is only put in the new order.
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::SortButton);
+    assert!(!app.pick("Размер").iter().any(|e| matches!(e, Effect::ListDir(_))));
+}
+
+#[test]
+fn leaving_the_field_keeps_what_was_found_and_an_empty_field_ends_the_search() {
+    let mut app = searching("отч");
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert!(app.open().search.as_ref().is_some_and(|s| !s.typing && s.query == "отч"));
+    app.click(Target::SearchButton);
+    app.send(Msg::Edit(EditMsg::Changed(String::new())));
+    // The click on the cross takes the keyboard from the field first: the cross must
+    // still be there when the click itself arrives, and must close the search.
+    app.send(Msg::Edit(EditMsg::Blur));
+    let header = view::flyout::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(header.has_hit(&Target::SearchClear), "the cross has not gone from under the pointer");
+    app.click(Target::SearchClear);
+    assert_eq!(app.open().search, None);
+
+    // An empty search left alone goes away with the next click elsewhere, or with Enter.
+    app.click(Target::SearchButton);
+    app.send(Msg::Edit(EditMsg::Blur));
+    app.click(Target::Flyout);
+    assert_eq!(app.open().search, None);
+    app.click(Target::SearchButton);
+    app.send(Msg::Edit(EditMsg::Commit));
+    assert_eq!(app.open().search, None);
+}
+
+#[test]
+fn the_folder_window_can_be_sorted_and_remembers_how() {
+    let mut app = App::new();
+    let sized = |name: &str, size| Entry { size, ..file(name) };
+    app.open_with(WORK, vec![sized("б.txt", 30), sized("а.txt", 10), dir("Я"), sized("в.txt", 20)]);
+    let names = |app: &App| app.open().shown().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&app), ["Я", "а.txt", "б.txt", "в.txt"], "by name to begin with");
+
+    app.click(Target::SortButton);
+    app.pick("Размер");
+    assert_eq!(names(&app), ["Я", "а.txt", "в.txt", "б.txt"]);
+    app.click(Target::SortButton);
+    app.pick("По убыванию");
+    assert_eq!(names(&app), ["Я", "б.txt", "в.txt", "а.txt"]);
+    assert!(app.saved());
+    assert_eq!((app.s.config().behavior.sort, app.s.config().behavior.sort_desc), (SortBy::Size, true));
+    app.click(Target::SortButton);
+    app.pick("По возрастанию");
+    assert_eq!(names(&app), ["Я", "а.txt", "в.txt", "б.txt"]);
+    app.click(Target::SortButton);
+    assert_eq!(menu_items(&app.s).len(), SortBy::ALL.len() + 2, "every order File Explorer offers, and the two directions");
+    // The size of pictures is not in a listing: the folder is read again for it.
+    let effects = app.pick("Размеры");
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "{effects:?}");
+    app.click(Target::SortButton);
+    app.pick("Размер");
+    app.click(Target::SortButton);
+    app.pick("По убыванию");
+
+    // The next folder opens in the same order.
+    app.click(Target::Tab(GAMES));
+    app.list(vec![sized("1", 1), sized("2", 2)]);
+    assert_eq!(names(&app), ["2", "1"]);
+}
+
+// ── Small things of the panel and the folder window ─────────────────────────────
+
+#[test]
+fn properties_are_asked_of_windows_for_the_item_itself() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert!(app.item_menu("Отчёт.docx", "Свойства").contains(&Effect::Properties("C:\\Работа\\Отчёт.docx".into())));
+    assert!(app.s.open.is_none(), "the folder window does not lie over the window Windows opens");
+}
+
+#[test]
+fn something_held_over_the_panel_is_invited_in_until_it_is_dropped_or_taken_away() {
+    let mut app = App::new();
+    app.send(Msg::DropHover(true));
+    assert!(view::panel::build(&app.s, &MonoMeasure).scene.has_text("Отпустите, чтобы добавить на панель"));
+    app.send(Msg::DropHover(false));
+    assert!(!view::panel::build(&app.s, &MonoMeasure).scene.has_text("Отпустите, чтобы добавить на панель"));
+
+    app.send(Msg::DropHover(true));
+    app.send(Msg::FoldersDropped(vec!["D:\\Музыка".into()]));
+    assert!(!app.s.dropping, "dropped: the invitation is over");
+}
+
+#[test]
+fn the_mark_of_the_open_folder_is_one_thing_that_travels() {
+    let mut app = App::new();
+    let mark = |app: &App| {
+        let scene = view::panel::build(&app.s, &MonoMeasure).scene;
+        scene.groups.iter().find(|g| g.key.target == Target::OpenMark).map(|g| (g.key.clone(), g.rect.x, g.glide))
+    };
+    assert_eq!(mark(&app), None);
+    app.open_with(WORK, work_files());
+    let (first, at_work, glides) = mark(&app).expect("a mark under the open folder");
+    app.click(Target::Tab(GAMES));
+    let (second, at_games, _) = mark(&app).expect("still a mark");
+    assert!(glides && first == second && at_work != at_games, "the same mark, in another place");
+}
+
+#[test]
+fn a_folder_window_keeps_its_room_while_the_next_directory_is_read() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let before = view::flyout::build(&app.s, &MonoMeasure).expect("open").rect;
+    app.click(Target::Item("Архив".into()));
+    assert_eq!(app.open().listing, Listing::Loading);
+    let during = view::flyout::build(&app.s, &MonoMeasure).expect("open");
+    assert_eq!(during.rect, before, "no jump to an empty window and back");
+    assert!(during.scene.nodes.iter().any(|n| n.pulse), "stand-ins wait where the entries will be");
+    app.list(vec![file("старое.txt")]);
+    let after = view::flyout::build(&app.s, &MonoMeasure).expect("open");
+    assert!(!after.scene.nodes.iter().any(|n| n.pulse) && after.scene.has_text("1 объект"));
+}
+
+#[test]
+fn the_count_stands_at_the_bottom_left_and_tiles_scrolled_into_view_do_not_wait() {
+    let mut app = App::new();
+    let many: Vec<Entry> = (0..400).map(|n| file(&format!("файл {n:03}.txt"))).collect();
+    app.open_with(WORK, many);
+    let frame = view::flyout::build(&app.s, &MonoMeasure).expect("open");
+    let count = frame.scene.nodes.iter().find(|n| matches!(&n.paint, Paint::Text { text, .. } if text == "400 объектов")).expect("count");
+    assert!(count.rect.x < frame.rect.w / 3.0 && count.rect.y > frame.rect.h - 40.0, "{:?}", count.rect);
+    let entrances = |app: &App| {
+        let scene = view::flyout::build(&app.s, &MonoMeasure).expect("open").scene;
+        scene.groups.iter().filter(|g| matches!(g.key.target, Target::Item(_)) && g.enter.is_some()).count()
+    };
+    assert!(entrances(&app) > 0, "a directory just opened comes in tile by tile");
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 4000.0 });
+    assert_eq!(entrances(&app), 0);
+}
+
+// ── Folders that change behind our back ─────────────────────────────────────────
+
+#[test]
+fn a_folder_whose_directory_is_gone_leaves_the_panel_and_comes_back_with_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.send(Msg::Counted { tab: WORK, found: Found::Gone, id: None, again: false });
+    assert!(app.s.open.is_none(), "its window closes: there is nothing to show");
+    let on_panel = |app: &App| app.s.on_panel().map(|f| f.id).collect::<Vec<_>>();
+    assert!(!on_panel(&app).contains(&WORK) && app.s.pinned().any(|f| f.id == WORK), "hidden, not forgotten");
+    assert!(!view::panel::build(&app.s, &MonoMeasure).scene.has_hit(&Target::Tab(WORK)));
+    assert!(app.click(Target::Tab(WORK)).is_empty() && app.s.open.is_none(), "and it cannot be opened");
+
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Folders));
+    assert!(view::settings::build(&app.s, &MonoMeasure).expect("open").scene.has_text("папка не найдена"));
+
+    app.send(Msg::Counted { tab: WORK, found: Found::Holds(3), id: None, again: false });
+    assert!(on_panel(&app).contains(&WORK));
+}
+
+#[test]
+fn a_folder_still_gone_on_a_second_look_is_forgotten_and_one_on_an_absent_drive_is_kept() {
+    let mut app = App::new();
+    let first = app.send(Msg::Counted { tab: WORK, found: Found::Gone, id: None, again: false });
+    assert_eq!(first, vec![Effect::Timer(TimerId::Recheck, RECHECK_MS)], "it is looked for once more before it is given up");
+    assert!(
+        app.send(Msg::Counted { tab: GAMES, found: Found::Gone, id: None, again: false }).is_empty(),
+        "one second look for all of them"
+    );
+    let looks = app.send(Msg::Timer(TimerId::Recheck));
+    assert!(looks.contains(&Effect::CountDir { tab: WORK, dir: "C:\\Работа".into(), id: None, again: true }));
+    assert_eq!(looks.len(), 2, "only those found gone are looked at again");
+
+    app.send(Msg::Counted { tab: WORK, found: Found::Gone, id: None, again: true });
+    app.send(Msg::Counted { tab: GAMES, found: Found::Holds(4), id: None, again: true });
+    assert!(app.s.folder(WORK).is_none() && app.saved(), "still gone: nothing is left to list");
+    assert!(app.s.folder(GAMES).is_some_and(|f| !f.missing), "back in time: kept");
+    assert_eq!(app.toast_text(), "Папки, которых больше нет на диске, убраны из списка: 1");
+
+    // A drive that is not connected says nothing about what is on it.
+    let mut app = App::new();
+    assert!(app.send(Msg::Counted { tab: WORK, found: Found::Unreachable, id: None, again: false }).is_empty());
+    app.send(Msg::Counted { tab: WORK, found: Found::Unreachable, id: None, again: true });
+    assert!(app.s.folder(WORK).is_some_and(|f| f.missing), "hidden from the panel, and remembered");
+}
+
+#[test]
+fn a_change_on_disk_is_looked_at_once_things_have_settled() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert_eq!(app.send(Msg::DiskChanged), vec![Effect::Timer(TimerId::Refresh, REFRESH_MS)]);
+    assert!(app.send(Msg::DiskChanged).is_empty(), "a burst of changes is one look");
+    let effects = app.send(Msg::Timer(TimerId::Refresh));
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "the open folder is read again");
+    assert!(effects.iter().any(|e| matches!(e, Effect::CountDir { tab, .. } if *tab == GAMES)), "and every folder is checked");
+    assert_eq!(app.send(Msg::DiskChanged), vec![Effect::Timer(TimerId::Refresh, REFRESH_MS)], "the next change is looked at too");
+}
+
+#[test]
+fn a_directory_found_at_another_place_takes_its_folder_there() {
+    let mut app = App::new();
+    app.send(Msg::DirMoved { from: "C:\\Работа".into(), to: "C:\\Дела".into() });
+    let work = app.s.folder(WORK).expect("still on the panel");
+    assert_eq!(
+        (work.path.clone(), work.title.as_str()),
+        ("C:\\Дела".into(), "Дела"),
+        "it was called by the directory's name, and still is"
+    );
+    assert!(app.saved());
+}
+
+#[test]
+fn a_directorys_identity_is_remembered_and_sent_along_when_it_is_looked_for() {
+    let mut app = App::new();
+    let id = DirId { volume: 7, file: 42 };
+    app.send(Msg::Counted { tab: WORK, found: Found::Holds(3), id: Some(id), again: false });
+    assert!(app.saved(), "it is kept with the settings");
+    assert_eq!(app.s.config().folders.iter().find(|f| f.title == "Работа").and_then(|f| f.id.clone()), Some(id.to_text()));
+    app.effects.clear();
+    app.send(Msg::Counted { tab: WORK, found: Found::Holds(4), id: Some(id), again: false });
+    assert!(!app.saved(), "nothing new to write down");
+    app.send(Msg::DiskChanged);
+    let effects = app.send(Msg::Timer(TimerId::Refresh));
+    assert!(effects.contains(&Effect::CountDir { tab: WORK, dir: "C:\\Работа".into(), id: Some(id), again: false }));
+}
+
+#[test]
+fn folders_inside_a_moved_directory_go_with_it_and_keep_the_names_they_were_given() {
+    let mut app = App::new();
+    if let Some(folder) = app.s.folder_mut(GAMES) {
+        (folder.path, folder.title) = ("C:\\Работа\\Старое\\Игры".into(), "Мои игры".into());
+    }
+    app.send(Msg::DirMoved { from: "c:\\работа".into(), to: "D:\\Архив\\Работа".into() });
+    let path = |id| app.s.folder(id).map(|f| (f.path.clone(), f.title.clone())).expect("there");
+    assert_eq!(path(GAMES), ("D:\\Архив\\Работа\\Старое\\Игры".into(), "Мои игры".into()));
+    assert_eq!(path(WORK).0, std::path::PathBuf::from("D:\\Архив\\Работа"));
+}
+
+// ── The keyboard ────────────────────────────────────────────────────────────────
+
+const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
+const ALT: Mods = Mods { ctrl: false, shift: false, alt: true };
+
+impl App {
+    fn key(&mut self, key: Key) -> Vec<Effect> {
+        self.key_with(key, Mods::default())
+    }
+
+    fn key_with(&mut self, key: Key, mods: Mods) -> Vec<Effect> {
+        let surface = if self.s.settings.is_some() && self.s.open.is_none() { Surface::Settings } else { Surface::Flyout };
+        self.send(Msg::Key { surface, key, mods })
+    }
+
+    fn cursor_name(&self) -> Option<String> {
+        self.open().cursor.and_then(|at| self.open().shown().get(at)).map(|e| e.name.clone())
+    }
+}
+
+fn many(count: usize) -> Vec<Entry> {
+    (0..count).map(|n| file(&format!("файл {n:03}.txt"))).collect()
+}
+
+#[test]
+fn arrows_walk_the_tiles_and_the_window_scrolls_to_keep_up() {
+    let mut app = App::new();
+    app.open_with(WORK, many(200));
+    assert_eq!(app.open().cursor, None, "the keyboard is nowhere until it is used");
+    app.key(Key::Down);
+    assert_eq!(app.open().cursor, Some(0), "the first press lands on the first entry in view");
+    let columns = view::flyout::layout(&app.s, &MonoMeasure).expect("open").columns;
+    app.key(Key::Right);
+    app.key(Key::Down);
+    assert_eq!(app.open().cursor, Some(1 + columns));
+    app.key(Key::Left);
+    app.key(Key::Up);
+    assert_eq!(app.open().cursor, Some(0));
+    app.key(Key::Up);
+    assert_eq!(app.open().cursor, Some(0), "no further than the first row");
+
+    app.key(Key::End);
+    assert_eq!(app.open().cursor, Some(199));
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    let tile = l.tile(199, app.open().scroll);
+    assert!(tile.y >= l.grid.y - 0.5 && tile.bottom() <= l.grid.bottom() + 0.5, "the entry under the keyboard is in view: {tile:?}");
+    app.key(Key::PageUp);
+    assert!(app.open().cursor.is_some_and(|at| at < 199 && at > 100));
+    app.key(Key::Home);
+    assert_eq!((app.open().cursor, app.open().scroll), (Some(0), 0.0));
+}
+
+#[test]
+fn enter_opens_what_the_keyboard_is_on_and_backspace_goes_back_to_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key(Key::Down);
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"));
+    app.key(Key::Enter);
+    assert_eq!(app.open().rel, ["Архив"]);
+    app.list(vec![dir("2024"), file("старое.txt")]);
+    assert_eq!(app.cursor_name().as_deref(), Some("2024"), "arrows go on from the top");
+
+    app.key(Key::Back);
+    assert!(app.open().rel.is_empty());
+    app.list(work_files());
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"), "back on the folder that was left");
+    assert!(app.key(Key::Back).is_empty() && app.s.open.is_some(), "at the top there is nowhere further up");
+
+    app.key(Key::Right);
+    assert_eq!(app.key(Key::Enter), vec![Effect::Open("C:\\Работа\\Бюджет.xlsx".into())]);
+}
+
+#[test]
+fn the_entry_under_the_keyboard_can_be_renamed_deleted_and_asked_about() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key(Key::End);
+    app.key(Key::F2);
+    assert_eq!(app.open().rename.as_ref().map(|r| r.name.as_str()), Some("Отчёт.docx"));
+    app.send(Msg::Edit(EditMsg::Cancel));
+
+    app.key(Key::Delete);
+    assert_eq!(app.open().ask.as_ref().map(|a| a.name.as_str()), Some("Отчёт.docx"));
+    assert_eq!(app.key(Key::Enter), vec![Effect::Timer(TimerId::Die, DIE_MS)], "Enter agrees");
+
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key(Key::End);
+    assert_eq!(app.key_with(Key::Enter, CTRL), vec![Effect::Reveal("C:\\Работа\\Отчёт.docx".into())]);
+    app.key(Key::Menu);
+    assert_eq!(app.labels()[0], "Открыть", "the entry's own menu opens at it");
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(0));
+    app.key(Key::Escape);
+
+    let asked = app.key_with(Key::Enter, ALT);
+    assert!(asked.contains(&Effect::Properties("C:\\Работа\\Отчёт.docx".into())));
+    assert!(app.s.open.is_none(), "the folder window gets out of the way of the Properties window");
+}
+
+#[test]
+fn a_menu_is_walked_with_the_arrows_and_enter_takes_the_item() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::SortButton);
+    app.key(Key::Down);
+    app.key(Key::Down);
+    app.key(Key::Down);
+    app.key(Key::Up);
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(1));
+    app.key(Key::Enter);
+    assert_eq!((app.s.behavior.sort, app.s.menu.is_none()), (SortBy::Modified, true));
+
+    app.click(Target::SortButton);
+    app.key(Key::Up);
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(SortBy::ALL.len() + 1), "up from nowhere is the last item");
+    app.key(Key::Down);
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(0), "and round again");
+    app.key(Key::Escape);
+    assert!(app.s.menu.is_none() && app.s.open.is_some(), "Escape puts away one thing at a time");
+}
+
+#[test]
+fn shortcuts_search_refresh_make_a_folder_and_go_from_folder_to_folder() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    assert!(app.open().search.as_ref().is_some_and(|s| s.typing));
+    app.key(Key::Escape);
+    app.key(Key::F3);
+    assert!(app.open().search.is_some());
+    app.key(Key::Escape);
+
+    let refreshed = app.key(Key::F5);
+    assert!(refreshed.contains(&Effect::ListDir("C:\\Работа".into())));
+    let made = app.key_with(Key::Char('n'), Mods { ctrl: true, shift: true, alt: false });
+    assert!(made.iter().any(|e| matches!(e, Effect::Fs(FsRequest::MakeDir { .. }))));
+
+    let on_panel: Vec<TabId> = app.s.on_panel().map(|f| f.id).collect();
+    app.key_with(Key::Tab, CTRL);
+    assert_eq!(app.open().tab, on_panel[2], "the folder after the open one");
+    app.key_with(Key::Tab, CTRL);
+    assert_eq!(app.open().tab, GAMES, "after the last folder comes the first");
+    app.key_with(Key::Tab, Mods { ctrl: true, shift: true, alt: false });
+    assert_eq!(app.open().tab, on_panel[2], "and back round the other way");
+
+    app.key_with(Key::Char(','), CTRL);
+    assert!(app.s.settings.is_some(), "Ctrl+comma opens the settings");
+}
+
+#[test]
+fn typing_a_letter_goes_to_the_next_entry_that_begins_with_it() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![dir("Архив"), file("альбом.png"), file("Бюджет.xlsx"), file("Апрель.txt")]);
+    app.key(Key::Char('а'));
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"));
+    app.key(Key::Char('А'));
+    assert_eq!(app.cursor_name().as_deref(), Some("альбом.png"), "whatever the case");
+    app.key(Key::Char('а'));
+    app.key(Key::Char('а'));
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"), "round to the first again");
+    app.key(Key::Char('я'));
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"), "nothing begins with it: the keyboard stays");
+}
+
+#[test]
+fn in_settings_the_keyboard_changes_tabs_and_scrolls_and_enter_answers_a_question() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.key_with(Key::Tab, CTRL);
+    assert_eq!(app.s.settings, Some(SettingsTab::Look));
+    app.key(Key::PageDown);
+    assert!(app.s.settings_scroll > 0.0);
+    app.key(Key::Home);
+    assert_eq!(app.s.settings_scroll, 0.0);
+    app.key_with(Key::Tab, Mods { ctrl: true, shift: true, alt: false });
+    assert_eq!(app.s.settings, Some(SettingsTab::General));
+
+    app.click(Target::SettingsMore);
+    app.pick("Сбросить настройки");
+    assert!(app.s.confirm.is_some());
+    app.key(Key::Enter);
+    assert!(app.s.confirm.is_none() && app.toast_text().contains("сброшены"), "{}", app.toast_text());
+}
+
+// ── Other monitors ──────────────────────────────────────────────────────────────
+
+#[test]
+fn edges_are_shared_where_monitors_meet_and_overlap() {
+    let own = (0, 0, 1920, 1080);
+    let left = (-1920, 0, 0, 1080);
+    let above_right = (1920, -1080, 3840, 0);
+    let on_top = (200, -900, 1800, 0);
+    assert_eq!(SharedEdges::of(own, &[]), SharedEdges::default());
+    assert_eq!(SharedEdges::of(own, &[left]), SharedEdges { left: true, ..SharedEdges::default() });
+    assert_eq!(SharedEdges::of(own, &[above_right]), SharedEdges::default(), "touching at a corner is not lying beyond an edge");
+    assert_eq!(SharedEdges::of(own, &[on_top, (1920, 500, 3000, 1500)]), SharedEdges { top: true, right: true, left: false });
+}
+
+#[test]
+fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is_on_it() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Look));
+    app.send(Msg::Neighbours(SharedEdges { left: true, ..SharedEdges::default() }));
+    assert_eq!(app.s.look.position, Position::Top, "the top is free: nothing to do");
+    app.send(Msg::Pointer(Pointer {
+        kind: PointerKind::Click,
+        target: Target::Seg(SegKey::Position, 1),
+        at: Point::default(),
+        rect: Rect::default(),
+    }));
+    assert_eq!(app.s.look.position, Position::Top, "the left edge is closed");
+    let scene = view::settings::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(!scene.has_hit(&Target::Seg(SegKey::Position, 1)) && scene.has_hit(&Target::Seg(SegKey::Position, 2)));
+    assert!(scene.has_text("за недоступным краем — другой монитор"));
+
+    app.click(Target::Seg(SegKey::Position, 2));
+    assert_eq!(app.s.look.position, Position::Right);
+    app.send(Msg::Neighbours(SharedEdges { left: true, right: true, top: false }));
+    assert_eq!(app.s.look.position, Position::Top, "a monitor appeared beyond the panel's edge: it moves to a free one");
+    assert!(app.saved());
+}
+
+#[test]
+fn minding_the_monitors_can_be_switched_off() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.send(Msg::Neighbours(SharedEdges { left: true, ..SharedEdges::default() }));
+    app.click(Target::Switch(SwitchKey::MindMonitors));
+    app.click(Target::Seg(SegKey::Position, 1));
+    assert_eq!(app.s.look.position, Position::Left, "the user knows best");
+    app.click(Target::Switch(SwitchKey::MindMonitors));
+    assert_eq!(app.s.look.position, Position::Top, "switched on again, the panel leaves the shared edge");
+
+    // With every edge shared there is nowhere better to go.
+    let mut app = App::new();
+    app.send(Msg::Neighbours(SharedEdges { top: true, left: true, right: true }));
+    assert_eq!(app.s.look.position, Position::Top);
+}
+
+// ── Pictures of the user's own ──────────────────────────────────────────────────
+
+const LOGO: &str = "0123456789abcdef.png";
+
+#[test]
+fn a_picture_file_is_asked_for_and_once_kept_the_folder_wears_it() {
+    let mut app = App::new();
+    app.s.pictures_dir = "C:\\Data\\icons".into();
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    assert_eq!(app.click(Target::PickPicture), vec![Effect::PickPicture]);
+    assert!(app.s.menu.is_none(), "the menu gives way to the file dialog");
+
+    app.send(Msg::PictureKept(Ok(Some(LOGO.into()))));
+    assert_eq!(app.s.folder(WORK).and_then(|f| f.picture.clone()).as_deref(), Some(LOGO));
+    assert_eq!(app.s.pictures, [LOGO], "and it stays among the user's own, to be worn again");
+    assert!(app.saved());
+    assert_eq!(app.s.config().folders.iter().find(|f| f.title == "Работа").and_then(|f| f.picture.clone()).as_deref(), Some(LOGO));
+
+    let panel = view::panel::build(&app.s, &MonoMeasure).scene;
+    let worn = panel.nodes.iter().any(|n| matches!(&n.paint, Paint::FileIcon { path, thumb: true, .. } if path == std::path::Path::new("C:\\Data\\icons").join(LOGO).as_path()));
+    assert!(worn, "the panel draws the picture, not an icon");
+}
+
+#[test]
+fn a_kept_picture_can_be_worn_again_and_an_icon_takes_it_off() {
+    let mut app = App::new();
+    app.send(Msg::Pictures(vec![LOGO.into(), "..\\evil.png".into()]));
+    assert_eq!(app.s.pictures, [LOGO], "only names of its own making are believed");
+
+    app.context(Target::Tab(GAMES));
+    app.pick("Значок…");
+    let picker = view::menu::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(picker.has_hit(&Target::PickPicture) && picker.has_hit(&Target::PictureChoice(0)) && picker.has_hit(&Target::IconChoice(0)));
+    app.click(Target::PictureChoice(0));
+    assert_eq!(app.s.folder(GAMES).and_then(|f| f.picture.clone()).as_deref(), Some(LOGO));
+
+    app.context(Target::Tab(GAMES));
+    app.pick("Значок…");
+    app.click(Target::IconChoice(3));
+    assert_eq!(app.s.folder(GAMES).map(|f| (f.picture.clone(), f.own_icon)), Some((None, true)), "an icon is an icon again");
+}
+
+#[test]
+fn a_folder_inside_a_folder_can_wear_a_picture_too() {
+    let mut app = App::new();
+    app.s.pictures_dir = "C:\\Data\\icons".into();
+    app.send(Msg::Pictures(vec![LOGO.into()]));
+    app.open_with(WORK, work_files());
+    app.item_menu("Архив", "Значок…");
+    app.click(Target::PictureChoice(0));
+    let entry = app.open().shown()[0].clone();
+    assert_eq!(app.s.picture_of(std::path::Path::new("C:\\Работа"), &entry), Some(std::path::Path::new("C:\\Data\\icons").join(LOGO)));
+    assert_eq!(app.s.config().icons.first().and_then(|c| c.picture.clone()).as_deref(), Some(LOGO));
+}
+
+#[test]
+fn a_file_that_is_refused_is_said_so_and_a_choice_given_up_says_nothing() {
+    let mut app = App::new();
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    app.click(Target::PickPicture);
+    app.send(Msg::PictureKept(Err(Failure::NotAPicture)));
+    assert_eq!(app.toast_text(), "Этот файл не подойдёт: нужно изображение до 4 МБ или программа");
+    assert_eq!(app.s.folder(WORK).and_then(|f| f.picture.clone()), None);
+
+    let mut app = App::new();
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    app.click(Target::PickPicture);
+    app.send(Msg::PictureKept(Ok(None)));
+    assert_eq!((app.toast_text(), app.s.picture_for.clone()), ("", None));
+    // A picture that arrives when nothing waits for one is only added to the set.
+    app.send(Msg::PictureKept(Ok(Some(LOGO.into()))));
+    assert_eq!((app.s.pictures.len(), app.s.folder(WORK).and_then(|f| f.picture.clone())), (1, None));
+}
+
+// ── Names and the room they get ─────────────────────────────────────────────────
+
+#[test]
+fn folders_of_one_size_on_a_scrolling_panel_are_as_wide_as_the_longest_name_allowed() {
+    let mut app = App::with_folders(30);
+    app.s.behavior.stretch = true;
+    app.s.folders[3].title = "Очень длинное название рабочей папки".into();
+    let whole = |app: &App, at: usize| view::panel::shows_whole_name(&app.s, &MonoMeasure, &app.s.folders[at]);
+    assert!(whole(&app, 0) && whole(&app, 7), "a name within the limit is not cut by its tab");
+    assert!(!whole(&app, 3), "one past the limit is cut by the limit, and that is what the tooltip is for");
+    let scene = view::panel::build(&app.s, &MonoMeasure).scene;
+    assert!(scene.has_text("Очень длинное название р…"));
+
+    // A longer limit gives every tab more room.
+    let width = |app: &App| view::panel::layout(&app.s, &MonoMeasure).tabs[0].len;
+    let before = width(&app);
+    app.send(Msg::Drag { target: Target::Range(RangeKey::NameLimit), fraction: 1.0, spot: Point::default() });
+    assert!(width(&app) > before);
+    assert!(whole(&app, 3), "now the long name fits");
+}
+
+#[test]
+fn a_name_cut_by_a_crowded_panel_that_cannot_scroll_gets_a_tooltip_too() {
+    let mut app = App::with_folders(30);
+    app.s.behavior.wheel = false;
+    app.s.behavior.arrows = false;
+    let folder = app.s.folders[5].clone();
+    assert!(!view::panel::is_shortened(&app.s, &folder), "not cut by the limit");
+    assert!(!view::panel::shows_whole_name(&app.s, &MonoMeasure, &folder), "but its tab is too narrow for it");
+    assert_eq!(app.pointer(PointerKind::Enter, Target::Tab(folder.id)), vec![Effect::Timer(TimerId::Tip, TIP_MS)]);
+}
+
+// ── Dragging near an end ────────────────────────────────────────────────────────
+
+#[test]
+fn a_folder_held_near_the_end_of_the_list_scrolls_it_until_it_is_let_go() {
+    let mut app = App::with_folders(40);
+    app.s.screen = Size::new(1440.0, 600.0);
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Folders));
+    let (top, bottom) = view::settings::list_span(&app.s, &MonoMeasure);
+    let first = view::settings::folder_slots(&app.s, &MonoMeasure)[0];
+    let row = Rect::new(16.0, first.start, 300.0, first.len);
+    app.send(Msg::Grab {
+        surface: Surface::Settings,
+        target: Target::FolderRow(first.id),
+        at: Point::new(40.0, first.start + 10.0),
+        rect: row,
+    });
+
+    let effects = app.send(Msg::Carry { at: Point::new(40.0, bottom - 8.0) });
+    assert!(effects.contains(&Effect::Timer(TimerId::DragScroll, DRAG_SCROLL_MS)));
+    let after_one = app.s.settings_scroll;
+    assert!(after_one > 0.0, "the list moved under the folder");
+    assert!(app.send(Msg::Carry { at: Point::new(41.0, bottom - 8.0) }).is_empty(), "one step at a time, however the hand trembles");
+    app.send(Msg::Timer(TimerId::DragScroll));
+    assert!(app.s.settings_scroll > after_one, "and goes on while the folder is held there");
+    assert!(app.s.folders.iter().position(|f| f.id == first.id).unwrap_or(0) > 3, "the folder has travelled down with it");
+
+    // Back in the middle the list stands still; at the top it runs the other way.
+    app.send(Msg::Carry { at: Point::new(40.0, (top + bottom) / 2.0) });
+    let still = app.s.settings_scroll;
+    assert!(app.send(Msg::Timer(TimerId::DragScroll)).is_empty() && app.s.settings_scroll == still);
+    app.send(Msg::Carry { at: Point::new(40.0, top + 4.0) });
+    assert!(app.s.settings_scroll < still);
+    app.send(Msg::Release);
+    assert!(app.send(Msg::Timer(TimerId::DragScroll)).is_empty(), "let go: nothing scrolls any more");
+}
+
+// ── The list of folders in settings ─────────────────────────────────────────────
+
+#[test]
+fn a_folder_can_be_taken_off_the_list_with_its_directory_left_alone() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Folders));
+    app.context(Target::FolderRow(WORK));
+    assert_eq!(app.labels(), ["Открыть в Проводнике", "Значок…", "Убрать из списка", "Удалить папку…"]);
+    let effects = app.pick("Убрать из списка");
+    assert!(app.s.folder(WORK).is_none() && app.saved());
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Fs(_))), "nothing on disk is touched");
+    assert_eq!(app.toast_text(), "«Работа» убрана из списка");
+    app.click(Target::Undo);
+    assert!(app.s.folder(WORK).is_some(), "and it can be taken back");
+}
+
+#[test]
+fn deleting_a_folder_from_the_list_asks_first_and_recycles_its_directory() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.context(Target::FolderPin(WORK));
+    assert!(app.pick("Удалить папку…").is_empty(), "first the question");
+    assert_eq!(app.s.confirm, Some(Confirm::DeleteFolder(WORK)));
+    assert_eq!(app.agree(), vec![Effect::Fs(FsRequest::Recycle { path: "C:\\Работа".into() })]);
+    assert!(app.s.folder(WORK).is_some(), "it stays listed until the disk has agreed");
+    app.send(Msg::Fs(Ok(FsOutcome::Recycled { name: "Работа".into() })));
+    assert!(app.s.folder(WORK).is_none() && app.saved());
+
+    // A directory the Recycle Bin would not take stays, and so does its folder.
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.context(Target::FolderRow(GAMES));
+    app.pick("Удалить папку…");
+    app.agree();
+    app.send(Msg::Fs(Err(Failure::NotRecycled)));
+    assert!(app.s.folder(GAMES).is_some());
+    app.send(Msg::Fs(Ok(FsOutcome::Recycled { name: "other.txt".into() })));
+    assert!(app.s.folder(GAMES).is_some(), "a later deletion of something else does not take it along");
+}
+
+// ── Where the folders gather ────────────────────────────────────────────────────
+
+#[test]
+fn folders_that_do_not_fill_the_panel_can_gather_at_its_end() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    let first = |app: &App| view::panel::layout(&app.s, &MonoMeasure).tabs[0].start;
+    let (left, strip) = (first(&app), view::panel::strip_span(&app.s, &MonoMeasure));
+    app.click(Target::Seg(SegKey::Align, 2));
+    assert_eq!(app.s.behavior.align, Align::Right);
+    let l = view::panel::layout(&app.s, &MonoMeasure);
+    let last = l.tabs.last().expect("folders");
+    assert!(first(&app) > left, "the folders moved away from the start");
+    assert!(((last.start + last.len) - (strip.1 - strip.0)).abs() < 1.5, "and end where the strip ends");
+    assert!(app.saved());
+}
+
+// ── Names that follow the language ──────────────────────────────────────────────
+
+#[test]
+fn the_starter_folders_are_called_by_their_names_in_the_language_in_use() {
+    let named = |title: &str| FolderConfig {
+        path: format!("C:\\Users\\me\\{title}").into(),
+        title: title.into(),
+        icon: None,
+        pinned: true,
+        id: None,
+        picture: None,
+    };
+    let folders = vec![named("Музыка"), named("Downloads"), named("Мои игры")];
+    let mut app =
+        App { s: AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::En), effects: Vec::new() };
+    let titles = |app: &App| app.s.folders.iter().map(|f| f.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&app), ["Music", "Downloads", "Мои игры"], "named when the interface was Russian, read in English now");
+    assert_eq!(app.s.folders[0].icon, Icon::Note, "and still wearing the icon of what it is");
+
+    app.click(Target::Gear);
+    app.click(Target::Button(ButtonKey::Language));
+    app.pick("Deutsch");
+    assert_eq!(titles(&app), ["Musik", "Downloads", "Мои игры"], "a name the user gave is nobody's to change");
+    assert!(app.saved());
+}

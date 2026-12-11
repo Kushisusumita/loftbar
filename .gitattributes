@@ -1,0 +1,2 @@
+# Build helpers are not what the project is written in.
+installer/** linguist-detectable=false

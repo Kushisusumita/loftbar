@@ -1,0 +1,22 @@
+[package]
+name = "loftbar"
+description = "A folder panel for the Windows desktop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[dependencies]
+loftbar-core.workspace = true
+loftbar-platform.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[build-dependencies]
+embed-resource = "3"
+
+[lints]
+workspace = true

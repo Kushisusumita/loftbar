@@ -1,0 +1,889 @@
+//! The whole state of the application, and the messages and effects that move it.
+
+use std::path::{Path, PathBuf};
+
+use crate::color::Hsv;
+use crate::config::{Behavior, Config, IconChoice, Look, Position, SCHEMA};
+use crate::geom::{Point, Rect, Size};
+use crate::i18n::{Lang, Language, Strings, fill};
+use crate::icons::Icon;
+use crate::model::{DirId, Entry, Folder, TabId, folders_from_config, folders_to_config, is_picture_name};
+use crate::target::{SettingsTab, Target};
+use crate::theme::{Palette, SystemLook, palette};
+
+/// How many folders inside panel folders may carry an icon of their own.
+pub const MAX_ICON_CHOICES: usize = 512;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppState {
+    pub language: Language,
+    /// The language Windows speaks; used when `language` says to follow it.
+    pub system_lang: Lang,
+    pub look: Look,
+    pub behavior: Behavior,
+    pub sys: SystemLook,
+    pub toggles: SystemToggles,
+    /// The monitor the panel is on, in DIPs.
+    pub screen: Size,
+    /// Height the Windows taskbar keeps at the bottom of that monitor; zero when it hides.
+    pub taskbar: f32,
+    /// Every folder the user has added, in panel order. Unpinned ones are kept, hidden.
+    pub folders: Vec<Folder>,
+    /// Icons the user chose for folders inside panel folders.
+    pub icon_choices: Vec<IconChoice>,
+    pub open: Option<OpenFolder>,
+    /// An item picked up with "Move…", waiting for a destination.
+    pub moving: Option<MoveOp>,
+    pub menu: Option<Menu>,
+    pub tab_rename: Option<TabRename>,
+    pub toast: Option<Toast>,
+    pub settings: Option<SettingsTab>,
+    pub settings_scroll: f32,
+    pub strip_scroll: f32,
+    /// A question waiting for yes or no.
+    pub confirm: Option<Confirm>,
+    /// A folder being dragged to a new place.
+    pub drag: Option<Drag>,
+    /// The user's own pictures, by the names they are kept under, and the folder they
+    /// are kept in.
+    pub pictures: Vec<String>,
+    pub pictures_dir: PathBuf,
+    /// What a picture is being chosen for, while the file dialog is open.
+    pub(crate) picture_for: Option<IconFor>,
+    /// Where other monitors touch the panel's own.
+    pub shared_edges: SharedEdges,
+    /// Something from File Explorer is being held over the panel.
+    pub dropping: bool,
+    /// What a tooltip is saying.
+    pub tip: Option<Tip>,
+    /// What a folder is dragged along is scrolling under it, step by step.
+    pub(crate) drag_scrolling: bool,
+    /// The families the interface can be written in, by name, and those of them that
+    /// were fetched from Google Fonts.
+    pub fonts: Vec<String>,
+    pub(crate) fonts_fetched: Vec<String>,
+    /// A font is being fetched.
+    pub font_busy: bool,
+    /// The font the settings name was asked for once already in this run.
+    pub(crate) font_asked: bool,
+    /// A second look at folders found gone is on its way.
+    pub(crate) recheck_due: bool,
+    /// How many folders the toast on screen says were found gone and forgotten.
+    pub(crate) forgotten: usize,
+    /// The folder to take off the list once its directory has been recycled.
+    pub(crate) forget_when_recycled: Option<TabId>,
+    /// A look at the disk is due: something on it changed a moment ago.
+    pub(crate) refresh_due: bool,
+    /// The folder the pointer rests on, if its name is worth saying once it has rested.
+    pub(crate) tip_for: Option<Tip>,
+    pub update: UpdateState,
+    pub presence: Presence,
+    pub(crate) next_tab: u32,
+    pub(crate) generation: u32,
+    pub(crate) last_settings_tab: SettingsTab,
+    /// A new version is in place; restart as soon as nothing is open.
+    pub(crate) restart_when_idle: bool,
+    /// The user pressed the update button: no need to wait for a quiet moment.
+    pub(crate) update_by_hand: bool,
+}
+
+/// Windows settings the panel can flip but does not own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemToggles {
+    pub taskbar_auto_hide: bool,
+    pub autostart: bool,
+}
+
+/// Why the panel is on screen. With auto-hide on, it shows while any of these holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// Something on the panel just changed: linger instead of vanishing under the hand.
+    pub hold: bool,
+    pub hovered: bool,
+    /// The pointer came to the edge and stayed, or is still on the revealed panel.
+    pub revealed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenFolder {
+    pub tab: TabId,
+    /// Path below the panel folder's directory; empty at its top level.
+    pub rel: Vec<String>,
+    pub listing: Listing,
+    /// How many entries the directory really has; the listing may hold fewer.
+    pub total: usize,
+    pub scroll: f32,
+    pub rename: Option<Rename>,
+    pub ask: Option<Ask>,
+    /// Playing its exit before it goes to the Recycle Bin.
+    pub dying: Option<String>,
+    /// Just created, renamed or moved in: highlighted once.
+    pub flash: Option<String>,
+    /// What is being looked for in this directory and below it.
+    pub search: Option<Search>,
+    /// How many entries to make room for while the directory is still being read.
+    pub expected: usize,
+    /// The entry the keyboard is on, counted along what is on show.
+    pub cursor: Option<usize>,
+    /// Put the keyboard on this entry as soon as it shows up in the listing.
+    pub(crate) pending_cursor: Option<String>,
+    /// Start renaming this entry as soon as it shows up in the listing.
+    pub(crate) pending_rename: Option<String>,
+    pub generation: u32,
+}
+
+/// A search of the open directory and everything below it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Search {
+    pub query: String,
+    /// The field is open for typing.
+    pub typing: bool,
+    /// What was found for `query`; `None` while the search is still running.
+    pub found: Option<Vec<Entry>>,
+    /// How many entries were on show when the search last started: the window keeps
+    /// room for that many until the answer is in.
+    pub keep: usize,
+}
+
+impl OpenFolder {
+    /// A search with something to look for is on.
+    pub fn searched(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| !search.query.trim().is_empty())
+    }
+
+    /// The entries on show: what a search found, or what the directory holds.
+    pub fn shown(&self) -> &[Entry] {
+        match &self.search {
+            Some(search) if !search.query.trim().is_empty() => search.found.as_deref().unwrap_or_default(),
+            _ => self.listing.entries(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Listing {
+    Loading,
+    Ready(Vec<Entry>),
+    Failed(Failure),
+}
+
+impl Listing {
+    pub fn entries(&self) -> &[Entry] {
+        match self {
+            Listing::Ready(entries) => entries,
+            Listing::Loading | Listing::Failed(_) => &[],
+        }
+    }
+}
+
+/// Why something on disk did not work. Worded for the user where it is shown, in the
+/// language in use at that moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    NotFound,
+    Denied,
+    Exists,
+    /// The request itself was not acceptable: a bad name, a folder into itself.
+    Refused,
+    /// The Recycle Bin would not take the item, so it was left where it is.
+    NotRecycled,
+    /// The file offered as a picture is not one, or is too large to keep.
+    NotAPicture,
+    /// What was given as a font is neither a Google Fonts link nor the name of a family.
+    NotAFont,
+    /// The font could not be fetched: no network, no such family, or not a font at all.
+    FontNotFetched,
+    Other(String),
+}
+
+impl Failure {
+    pub fn text(&self, t: &Strings) -> String {
+        match self {
+            Failure::NotFound => t.err_not_found.to_owned(),
+            Failure::Denied => t.err_denied.to_owned(),
+            Failure::Exists => t.err_exists.to_owned(),
+            Failure::Refused => t.err_refused.to_owned(),
+            Failure::NotRecycled => t.err_not_recycled.to_owned(),
+            Failure::NotAPicture => t.err_picture.to_owned(),
+            Failure::NotAFont => t.err_not_a_font.to_owned(),
+            Failure::FontNotFetched => t.err_font.to_owned(),
+            Failure::Other(detail) => fill(t.err_failed, &[detail]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rename {
+    pub name: String,
+    pub value: String,
+    pub error: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub name: String,
+    pub dont_ask: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveOp {
+    /// Directory the item is in now.
+    pub dir: PathBuf,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabRename {
+    pub tab: TabId,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub kind: MenuKind,
+    pub anchor: Anchor,
+    pub scroll: f32,
+    /// The item the keyboard is on.
+    pub cursor: Option<usize>,
+}
+
+/// What a colour is being picked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorFor {
+    Icons,
+    Tint,
+    Accent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuKind {
+    Tab(TabId),
+    /// A folder in the list in settings, whether or not it is on the panel.
+    Folder(TabId),
+    Panel,
+    AllFolders,
+    AddFolder,
+    Crumbs,
+    Item(String),
+    /// What the entries of the folder window are ordered by.
+    Sort,
+    Languages,
+    /// What can be done with the settings as a whole, and with the program.
+    SettingsActions,
+    /// A grid of icons to choose from.
+    Icons(IconFor),
+    /// How the folder window shows its entries.
+    View,
+    /// The families the interface can be written in.
+    Fonts,
+    /// A field for a Google Fonts link, or the name of a family there; `typing` is what
+    /// it holds.
+    FontLink {
+        typing: String,
+    },
+    /// A colour picker: a square and a line of hues to point at, and a field to type a
+    /// colour into. `hsv` is where its marks stand; `typing` is what the field holds
+    /// while it is being edited.
+    Colors {
+        what: ColorFor,
+        hsv: Hsv,
+        typing: Option<String>,
+    },
+}
+
+/// What an icon is being chosen for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IconFor {
+    Tab(TabId),
+    /// A folder inside a panel folder.
+    Path(PathBuf),
+}
+
+/// The edges of the panel's monitor that another monitor lies beyond. A panel there
+/// would catch a pointer on its way across.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SharedEdges {
+    pub top: bool,
+    pub left: bool,
+    pub right: bool,
+}
+
+impl SharedEdges {
+    pub fn has(self, edge: Position) -> bool {
+        match edge {
+            Position::Top => self.top,
+            Position::Left => self.left,
+            Position::Right => self.right,
+        }
+    }
+
+    /// Which edges of the monitor at `own` touch one of `others`: the rectangles meet
+    /// along that edge and overlap along it. Rectangles are left, top, right, bottom.
+    pub fn of(own: (i32, i32, i32, i32), others: &[(i32, i32, i32, i32)]) -> Self {
+        let overlap = |a0: i32, a1: i32, b0: i32, b1: i32| a0.max(b0) < a1.min(b1);
+        let beside = |o: &(i32, i32, i32, i32)| overlap(own.1, own.3, o.1, o.3);
+        Self {
+            top: others.iter().any(|o| o.3 == own.1 && overlap(own.0, own.2, o.0, o.2)),
+            left: others.iter().any(|o| o.2 == own.0 && beside(o)),
+            right: others.iter().any(|o| o.0 == own.2 && beside(o)),
+        }
+    }
+}
+
+/// What a tooltip says, and beside what.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tip {
+    /// The whole name of a folder, beside its tab on the panel.
+    Name(TabId),
+    /// What a button without words does, said below it. `by` is the button, on screen.
+    Hint { text: &'static str, by: Rect },
+}
+
+/// What a look at a folder's directory found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// It is there, with this many visible entries.
+    Holds(usize),
+    /// Its drive is there and it is not: deleted, or moved off the drive.
+    Gone,
+    /// Its drive is not connected, so nothing can be said about it.
+    Unreachable,
+}
+
+/// A key that means something to the interface. Letters come in two ways: with Ctrl, as
+/// the key that was pressed, whatever the keyboard layout; without, as the character
+/// that was typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Escape,
+    Enter,
+    Back,
+    Delete,
+    Tab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F2,
+    F3,
+    F5,
+    /// The menu key, or Shift+F10.
+    Menu,
+    Char(char),
+}
+
+/// The keys held down with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+/// Where a menu opens, in screen DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Anchor {
+    At(Point),
+    Under(Rect),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toast {
+    pub text: String,
+    pub undo: Option<Undo>,
+    /// Something went wrong: it is said whether or not toasts are wanted.
+    pub problem: bool,
+    /// Which toast this is: each is a showing of its own.
+    pub id: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Undo {
+    MoveBack {
+        from: PathBuf,
+        to_dir: PathBuf,
+    },
+    Folders(Vec<Folder>),
+    Settings(Box<(Look, Behavior)>),
+    /// Everything an import replaced.
+    Import(Box<Config>),
+}
+
+/// Something that is asked about before it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Confirm {
+    Reset,
+    Quit,
+    /// Delete a folder's directory from the disk, into the Recycle Bin.
+    DeleteFolder(TabId),
+}
+
+/// A folder on its way to a new place in the order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    pub id: TabId,
+    /// Where it is being dragged: along the panel, or down the list in settings.
+    pub place: Surface,
+    /// Pointer position along the drag axis, in the surface's coordinates.
+    pub at: f32,
+    /// Distance from the start of the dragged thing to where it was grabbed.
+    pub grab: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateState {
+    /// Nobody has looked yet.
+    #[default]
+    Unknown,
+    Checking,
+    Current,
+    Available(String),
+    Downloading(String),
+    Failed(String),
+}
+
+impl AppState {
+    pub fn new(cfg: Config, screen: Size, system_lang: Lang) -> Self {
+        let folders = folders_from_config(&cfg.folders);
+        let mut icon_choices = cfg.icons;
+        icon_choices.retain(|choice| choice.path.is_absolute());
+        icon_choices.iter_mut().for_each(|choice| choice.picture = choice.picture.take().filter(|name| is_picture_name(name)));
+        icon_choices.truncate(MAX_ICON_CHOICES);
+        let mut state = Self {
+            language: cfg.language,
+            system_lang,
+            look: cfg.look,
+            behavior: cfg.behavior,
+            sys: SystemLook::default(),
+            toggles: SystemToggles::default(),
+            screen,
+            taskbar: 0.0,
+            next_tab: folders.len() as u32,
+            folders,
+            icon_choices,
+            open: None,
+            moving: None,
+            menu: None,
+            tab_rename: None,
+            toast: None,
+            settings: None,
+            settings_scroll: 0.0,
+            strip_scroll: 0.0,
+            confirm: None,
+            drag: None,
+            pictures: Vec::new(),
+            pictures_dir: PathBuf::new(),
+            picture_for: None,
+            shared_edges: SharedEdges::default(),
+            dropping: false,
+            fonts: Vec::new(),
+            fonts_fetched: Vec::new(),
+            font_busy: false,
+            font_asked: false,
+            recheck_due: false,
+            forgotten: 0,
+            forget_when_recycled: None,
+            drag_scrolling: false,
+            refresh_due: false,
+            tip: None,
+            tip_for: None,
+            update: UpdateState::default(),
+            presence: Presence::default(),
+            generation: 0,
+            last_settings_tab: SettingsTab::default(),
+            restart_when_idle: false,
+            update_by_hand: false,
+        };
+        state.rename_starter_folders();
+        state
+    }
+
+    /// The settings as they should be written to disk.
+    pub fn config(&self) -> Config {
+        Config {
+            schema: SCHEMA,
+            language: self.language,
+            look: self.look.clone(),
+            behavior: self.behavior.clone(),
+            folders: folders_to_config(&self.folders),
+            icons: self.icon_choices.clone(),
+        }
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.language.resolve(self.system_lang)
+    }
+
+    /// The interface strings in the language in use.
+    pub fn t(&self) -> &'static Strings {
+        self.lang().strings()
+    }
+
+    pub fn palette(&self) -> Palette {
+        palette(&self.look, &self.sys)
+    }
+
+    pub fn folder(&self, id: TabId) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    pub(crate) fn folder_mut(&mut self, id: TabId) -> Option<&mut Folder> {
+        self.folders.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Calls the starter folders by their names in the language in use, unless the user
+    /// has named them otherwise. Says whether any name changed.
+    pub fn rename_starter_folders(&mut self) -> bool {
+        let t = self.t();
+        let mut changed = false;
+        for folder in &mut self.folders {
+            if let Some(name) = crate::i18n::starter_name(&folder.title, t).filter(|name| *name != folder.title) {
+                folder.title = name.to_owned();
+                if !folder.own_icon {
+                    folder.icon = Icon::for_folder_name(name);
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Edges the panel may not take: those shared with another monitor, while the user
+    /// wants that minded.
+    pub fn closed_edges(&self) -> SharedEdges {
+        if self.behavior.mind_monitors { self.shared_edges } else { SharedEdges::default() }
+    }
+
+    /// Folders the user keeps on the panel, in order, whether or not their directories
+    /// are there.
+    pub fn pinned(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.iter().filter(|f| f.pinned)
+    }
+
+    /// Folders the panel shows now: those kept on it whose directories are there.
+    pub fn on_panel(&self) -> impl Iterator<Item = &Folder> {
+        self.folders.iter().filter(|f| f.pinned && !f.missing)
+    }
+
+    /// The directory the open folder window is showing.
+    pub fn open_dir(&self) -> Option<PathBuf> {
+        let open = self.open.as_ref()?;
+        let mut dir = self.folder(open.tab)?.path.clone();
+        dir.extend(&open.rel);
+        Some(dir)
+    }
+
+    /// The icon of an entry of `dir`: the user's choice for a folder, if there is one,
+    /// otherwise the one its kind gives it.
+    pub fn icon_of(&self, dir: &Path, entry: &Entry, folder_icon: Icon) -> Icon {
+        let chosen = || {
+            let path = dir.join(&entry.name);
+            self.icon_choices.iter().find(|c| same_path(&c.path, &path)).map(|c| c.icon)
+        };
+        entry.is_dir().then(chosen).flatten().unwrap_or_else(|| entry.icon(folder_icon))
+    }
+
+    /// Where the picture kept under `name` lies.
+    pub fn picture_path(&self, name: &str) -> PathBuf {
+        self.pictures_dir.join(name)
+    }
+
+    /// The picture the user gave a folder inside a panel folder, if any.
+    pub fn picture_of(&self, dir: &Path, entry: &Entry) -> Option<PathBuf> {
+        let path = dir.join(&entry.name);
+        let chosen = self.icon_choices.iter().find(|c| same_path(&c.path, &path))?;
+        entry.is_dir().then(|| chosen.picture.as_deref().map(|name| self.picture_path(name))).flatten()
+    }
+
+    /// Something is open that the user is in the middle of.
+    pub fn busy(&self) -> bool {
+        self.open.is_some()
+            || self.menu.is_some()
+            || self.tab_rename.is_some()
+            || self.settings.is_some()
+            || self.confirm.is_some()
+            || self.drag.is_some()
+    }
+
+    /// While the user is working with the panel it stays put: anything open, or a
+    /// recent action on it.
+    pub fn panel_pinned(&self) -> bool {
+        self.busy() || self.presence.hold
+    }
+
+    pub fn panel_shown(&self) -> bool {
+        !self.behavior.auto_hide || self.panel_pinned() || self.presence.revealed
+    }
+}
+
+/// `inner` is `outer` or lies below it. Windows paths compare without regard to case.
+pub fn is_within(inner: &Path, outer: &Path) -> bool {
+    let lower = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    lower(inner).starts_with(&lower(outer))
+}
+
+/// The two paths name the same place.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    is_within(a, b) && is_within(b, a)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerKind {
+    Click,
+    Context,
+    Enter,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pointer {
+    pub kind: PointerKind,
+    pub target: Target,
+    /// Pointer position on screen.
+    pub at: Point,
+    /// The hit area on screen.
+    pub rect: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Surface {
+    Panel,
+    Flyout,
+    Menu,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TimerId {
+    Hold,
+    Reveal,
+    Toast,
+    Die,
+    /// Time to look for a new version again.
+    UpdateCheck,
+    /// The pointer has rested on a folder long enough for its tooltip.
+    Tip,
+    /// Typing in the search field has paused: time to search.
+    Search,
+    /// The disk has been quiet for a moment since it last changed: time to look at it.
+    Refresh,
+    /// A folder is held near an end of what it is dragged along: time to scroll on.
+    DragScroll,
+    /// Folders found gone a moment ago are looked at once more before they are forgotten.
+    Recheck,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EditMsg {
+    Changed(String),
+    Commit,
+    Cancel,
+    /// The field lost focus: keep a valid name, drop an invalid one.
+    Blur,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Msg {
+    Started,
+    /// The user went looking for the application: started it again, or for the first time.
+    Summon,
+    Pointer(Pointer),
+    Wheel {
+        surface: Surface,
+        delta: f32,
+    },
+    /// A draggable hit is held; `fraction` is the pointer's position along it, 0..1.
+    /// The pointer is held on something that follows it. `fraction` is how far along
+    /// its longer side the pointer is; `spot` is where in it, across and down, each
+    /// from 0 to 1.
+    Drag {
+        target: Target,
+        fraction: f32,
+        spot: Point,
+    },
+    /// The pointer took hold of something that can be moved; `at` is in the surface's
+    /// coordinates, `rect` is the thing's hit area there.
+    Grab {
+        surface: Surface,
+        target: Target,
+        at: Point,
+        rect: Rect,
+    },
+    /// It is being carried; `at` as for `Grab`.
+    Carry {
+        at: Point,
+    },
+    /// It was let go.
+    Release,
+    Timer(TimerId),
+    Edit(EditMsg),
+    /// Escape: back out of the innermost thing.
+    Dismiss,
+    /// Another application took the foreground.
+    Deactivated,
+    /// The families of fonts there are: all of them by name, and those among them that
+    /// were fetched and are kept beside the settings.
+    Fonts {
+        all: Vec<String>,
+        fetched: Vec<String>,
+    },
+    /// A font asked for from Google Fonts has arrived under this name, or has not.
+    FontFetched(Result<String, Failure>),
+    PanelHover(bool),
+    /// The pointer left a window other than the panel.
+    PointerLeft,
+    Listed {
+        dir: PathBuf,
+        result: Result<Vec<Entry>, Failure>,
+        total: usize,
+    },
+    /// What a look at a folder's directory found, and what the directory is known by
+    /// on its drive. `again` marks the second look at one found gone.
+    Counted {
+        tab: TabId,
+        found: Found,
+        id: Option<DirId>,
+        again: bool,
+    },
+    /// The shell says something on disk changed. A hint to look, and nothing more.
+    DiskChanged,
+    /// The directory that was at `from` is at `to` now: the disk says so.
+    DirMoved {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Fs(Result<FsOutcome, Failure>),
+    /// What a search for `query` below `dir` found.
+    Found {
+        dir: PathBuf,
+        query: String,
+        entries: Vec<Entry>,
+    },
+    /// Said outright, in the user's language, by the shell.
+    Notice(String),
+    FolderPicked(Option<PathBuf>),
+    /// Directories dropped onto the panel from elsewhere.
+    FoldersDropped(Vec<PathBuf>),
+    /// The pictures of the user's own that were found on disk.
+    Pictures(Vec<String>),
+    /// A picture file the user chose has been taken in, under this name; or refused.
+    /// No name when the user chose nothing after all.
+    PictureKept(Result<Option<String>, Failure>),
+    /// A key was pressed while one of our windows had the keyboard.
+    Key {
+        surface: Surface,
+        key: Key,
+        mods: Mods,
+    },
+    /// Something dragged from File Explorer came over the panel, or left it.
+    DropHover(bool),
+    SystemLook(SystemLook),
+    Toggles(SystemToggles),
+    Screen {
+        size: Size,
+        taskbar: f32,
+    },
+    /// Which edges of the panel's monitor other monitors lie beyond.
+    Neighbours(SharedEdges),
+    /// A settings file was read for import; `None` if it could not be understood.
+    Imported(Option<Config>),
+    Exported(bool),
+    /// The newest version on offer, if it is newer than this one.
+    UpdateFound(Option<String>),
+    UpdateFailed(String),
+    /// The new version is in place of the old one on disk.
+    UpdateInstalled,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FsRequest {
+    Rename {
+        dir: PathBuf,
+        from: String,
+        to: String,
+    },
+    /// `undo` marks a move that reverses an earlier one, so it is not announced again.
+    Move {
+        from: PathBuf,
+        to_dir: PathBuf,
+        undo: bool,
+    },
+    /// Move to the Windows Recycle Bin, from where it can be put back.
+    Recycle {
+        path: PathBuf,
+    },
+    MakeDir {
+        dir: PathBuf,
+        name: String,
+    },
+    /// A new directory with this name in the Loftbar home folder, to be put on the panel.
+    CreatePanelFolder {
+        name: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FsOutcome {
+    Renamed { name: String },
+    Moved { from: PathBuf, to: PathBuf, undo: bool },
+    Recycled { name: String },
+    MadeDir { name: String },
+    PanelFolderCreated { path: PathBuf },
+}
+
+/// Work for the outside world. The reducer decides; the shell carries out.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Effect {
+    ListDir(PathBuf),
+    /// Count what is in the directory. If it is not there and `id` is known, look for
+    /// where on its drive the directory went.
+    /// Fetch a family from Google Fonts: a link to it there, or its name.
+    FetchFont(String),
+    CountDir {
+        tab: TabId,
+        dir: PathBuf,
+        id: Option<DirId>,
+        /// A second look at a directory that was found gone a moment ago.
+        again: bool,
+    },
+    /// Open a file the way a double-click in Explorer would.
+    Open(PathBuf),
+    /// Show a file or folder in File Explorer, selected in the folder it lies in.
+    Reveal(PathBuf),
+    /// Ask for a picture file to add to the user's own.
+    PickPicture,
+    /// Open the window in which Windows tells all it knows about a file or folder.
+    Properties(PathBuf),
+    /// Look below `dir` for entries whose names contain `query`. A search still running
+    /// is given up for this one.
+    Search {
+        dir: PathBuf,
+        query: String,
+    },
+    /// Nobody waits for the running search any more.
+    StopSearch,
+    Fs(FsRequest),
+    SaveConfig,
+    Timer(TimerId, u32),
+    CancelTimer(TimerId),
+    PickFolder,
+    SetTaskbarAutoHide(bool),
+    SetAutostart(bool),
+    /// Ask where to save the settings, and save them there.
+    ExportConfig,
+    /// Ask for a settings file and read it.
+    ImportConfig,
+    /// Look for a new version. A check nobody asked for may be skipped if one ran recently.
+    CheckUpdate {
+        manual: bool,
+    },
+    /// Download the version found, verify it and put it in place.
+    InstallUpdate,
+    /// Start the new version and leave.
+    Restart,
+    OpenWebsite,
+    Quit,
+}

@@ -1,0 +1,109 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds that version and publishes the program, its
+# installer and a signed description of the release as the files of that release.
+# Running copies of Loftbar read the description of the latest release, and install it
+# only if the signature is the release key's.
+#
+# Nothing is published unless every check of the CI workflow has passed on the very
+# commit being released: formatting, lints, all tests, the oldest supported Rust, the
+# installer built, installed and removed again.
+#
+# Run by hand (Actions → Release → Run workflow) it is a rehearsal: everything a
+# release does up to the signing, and nothing published. The release key is not
+# touched.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: checks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: The version being built
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # A release is made from a tag, and the tag must name the version in the code.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          else
+            echo "Rehearsal of $version: nothing will be signed or published."
+          fi
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # An Authenticode signature of loftbar.exe belongs here, and one of the installer after the
+      # next step, so that the manifest describes the signed file. There is no certificate yet.
+      - name: Build the installer
+        shell: pwsh
+        run: ./installer/build.ps1
+
+      - name: Install, check, uninstall
+        shell: pwsh
+        run: ./installer/try.ps1
+
+      - name: Describe and sign
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          cp target/release/loftbar.exe dist/
+          mkdir manifest
+          hash=$(sha256sum dist/loftbar.exe | cut -d' ' -f1)
+          size=$(stat -c %s dist/loftbar.exe)
+          printf 'version = "%s"\nsha256 = "%s"\nsize = %s\n' "$VERSION" "$hash" "$size" > manifest/update.toml
+
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          # The key about to sign must be the one every installed copy trusts.
+          built_in=$(tr -d '\r\n' < crates/app/release.pub)
+          signing=$(openssl ec -in "$key" -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -tx1 | tr -d ' \r\n')
+          test "$signing" = "$built_in" || { echo "the signing key is not the release key built into the program"; exit 1; }
+
+          openssl dgst -sha256 -sign "$key" -out manifest/update.toml.sig manifest/update.toml
+          cat manifest/update.toml
+
+      - name: Publish the release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The description goes up with the files it describes: a release is not the
+          # latest one until all of its files are there.
+          gh release create "$GITHUB_REF_NAME" dist/loftbar-setup.exe dist/loftbar.exe \
+            manifest/update.toml manifest/update.toml.sig \
+            --title "Loftbar $VERSION" --generate-notes --verify-tag

@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/platform", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT"
+repository = "https://github.com/Kushisusumita/loftbar"
+
+[workspace.dependencies]
+loftbar-core = { path = "crates/core" }
+loftbar-platform = { path = "crates/platform" }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde"] }
+windows = "0.101"
+windows-core = "0.101"
+windows-numerics = "0.101"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+
+# Small, fast, and nothing left behind to unwind into: the app has no state worth
+# recovering after a panic, so aborting is both the smallest and the safest choice.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+debug = false

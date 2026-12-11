@@ -1,0 +1,2005 @@
+//! The reducer: the one place where the state changes.
+
+use std::path::{Path, PathBuf};
+
+use crate::color::{Hsv, Rgba, parse_color};
+use crate::config::{Accent, BarHeight, BarOpacity, Blur, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name};
+use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, Position, Shape, SortBy, Theme};
+use crate::geom::{Point, Rect};
+use crate::i18n::fill;
+use crate::icons::Icon;
+use crate::menu::{MenuAction, menu_items};
+use crate::model::{
+    DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, TabId, clean_title, folders_from_config, is_picture_name, sort_entries,
+    title_from_path,
+};
+use crate::names::{ItemName, same_name, unique_name};
+use crate::scene::{ScrollInfo, TextMeasure};
+use crate::state::*;
+use crate::target::{ButtonKey, RangeKey, SegKey, SettingsTab, SwatchKey, SwitchKey, Target};
+use crate::view::{self, Slot};
+
+pub const HOLD_MS: u32 = 1400;
+pub const TOAST_MS: u32 = 6000;
+/// Length of the exit animation an item plays before it goes to the Recycle Bin.
+pub const DIE_MS: u32 = 240;
+/// How long the pointer rests on a folder before its tooltip appears.
+pub const TIP_MS: u32 = 550;
+/// How long typing in the search field must pause before the search starts.
+pub const SEARCH_PAUSE_MS: u32 = 250;
+/// How long the disk is left to finish what it is doing before it is looked at.
+pub const REFRESH_MS: u32 = 400;
+/// The most that is kept of what is typed as a link to a font.
+pub const MAX_LINK_CHARS: usize = 300;
+/// How long after a directory is found gone it is looked for once more. Something that
+/// replaces a directory takes it away for a moment; one still gone then is gone.
+pub const RECHECK_MS: u32 = 3000;
+/// How far one press of an arrow key scrolls what has no cursor to move, in DIPs:
+/// unhurried, a row at a time.
+pub const KEY_STEP: f32 = 28.0;
+/// While a folder is held near an end of what it is dragged along, the list moves this
+/// far, this often.
+pub const DRAG_SCROLL_STEP: f32 = 14.0;
+pub const DRAG_SCROLL_MS: u32 = 30;
+/// How near an end counts as near.
+const DRAG_SCROLL_EDGE: f32 = 30.0;
+/// The longest thing that can be searched for, in characters.
+pub const MAX_QUERY_CHARS: usize = 64;
+/// How often the application considers looking for a new version. The shell skips the
+/// looks that come sooner than a day after the last one.
+pub const UPDATE_TICK_MS: u32 = 6 * 60 * 60 * 1000;
+
+/// Bar and window opacity and blur of the four materials: glass, frosted, light, solid.
+pub const MATERIALS: [(u8, u8, u8); 4] = [(62, 62, 28), (82, 84, 48), (36, 50, 16), (100, 100, 0)];
+
+/// Applies `msg` to the state and returns the work it asks of the outside world.
+pub fn update(s: &mut AppState, msg: Msg, measure: &dyn TextMeasure) -> Vec<Effect> {
+    let searched = |s: &AppState| s.open.as_ref().filter(|open| open.searched()).and_then(|_| s.open_dir());
+    let before = searched(s);
+    let mut cx = Cx { s, out: Vec::new(), measure };
+    cx.handle(msg);
+    cx.restart_if_due();
+    // A search whose folder window has closed, moved on or dropped it is not waited for.
+    if before.is_some() && before != searched(cx.s) {
+        cx.out.push(Effect::StopSearch);
+    }
+    cx.out
+}
+
+/// Why the picked-up item cannot be dropped into `dir`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveBlock {
+    AlreadyHere,
+    IntoItself,
+}
+
+pub fn move_block(moving: &MoveOp, dir: &Path) -> Option<MoveBlock> {
+    if same_path(dir, &moving.dir) {
+        Some(MoveBlock::AlreadyHere)
+    } else if is_within(dir, &moving.dir.join(&moving.name)) {
+        Some(MoveBlock::IntoItself)
+    } else {
+        None
+    }
+}
+
+/// The frosted material: what the System theme uses, to sit beside the taskbar.
+const FROSTED: (u8, u8, u8) = MATERIALS[1];
+
+/// `look` with the opacity and blur of a material.
+fn themed(look: &Look, (bar, win, blur): (u8, u8, u8)) -> Look {
+    Look {
+        bar_opacity: BarOpacity::new(bar.into()),
+        win_opacity: WinOpacity::new(win.into()),
+        blur: Blur::new(blur.into()),
+        ..look.clone()
+    }
+}
+
+fn clamp_scroll(value: f32, info: ScrollInfo) -> f32 {
+    value.clamp(0.0, info.max.max(0.0))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+struct Cx<'a> {
+    s: &'a mut AppState,
+    out: Vec<Effect>,
+    measure: &'a dyn TextMeasure,
+}
+
+impl Cx<'_> {
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            // A panel that hides starts hidden: nothing flashes on screen at sign-in.
+            Msg::Started => {
+                self.count_all();
+                self.look_for_update(false);
+                self.out.push(Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS));
+            }
+            // Whoever looks for a panel that hides should find something on screen.
+            Msg::Summon => {
+                self.quiet();
+                if self.s.settings.is_none() {
+                    self.show_settings(self.s.last_settings_tab);
+                }
+            }
+            Msg::Pointer(p) => match p.kind {
+                PointerKind::Enter => {
+                    self.rest_on(&p.target, p.rect);
+                    self.enter(&p.target);
+                }
+                PointerKind::Context => {
+                    self.rest();
+                    self.context(p);
+                }
+                PointerKind::Click => {
+                    self.rest();
+                    self.click(p);
+                }
+            },
+            Msg::Wheel { surface, delta } => self.wheel(surface, delta),
+            Msg::Drag { target: Target::Range(key), fraction, .. } => self.set_range(key, fraction),
+            Msg::Drag { target: Target::ScrollBar(surface), fraction, .. } => self.scroll_to(surface, fraction),
+            // Across the square the colour grows stronger, down it grows darker.
+            Msg::Drag { target: Target::ColorSpot, spot, .. } => self.tune(|hsv| (hsv.s, hsv.v) = (spot.x, 1.0 - spot.y)),
+            Msg::Drag { target: Target::ColorHue, fraction, .. } => self.tune(|hsv| hsv.h = fraction * 360.0),
+            Msg::Drag { .. } => {}
+            Msg::Grab { surface, target, at, rect } => {
+                self.rest();
+                self.grab(surface, target, at, rect);
+            }
+            Msg::Carry { at } => self.carry(at),
+            Msg::Release => self.release(),
+            Msg::Timer(id) => self.timer(id),
+            Msg::Edit(edit) => self.edit(edit),
+            Msg::Dismiss => self.dismiss(),
+            Msg::Key { surface, key, mods } => self.key(surface, key, mods),
+            Msg::Pictures(names) => self.s.pictures = names.into_iter().filter(|name| is_picture_name(name)).take(MAX_PICTURES).collect(),
+            Msg::PictureKept(Ok(Some(name))) if is_picture_name(&name) => {
+                if !self.s.pictures.contains(&name) && self.s.pictures.len() < MAX_PICTURES {
+                    self.s.pictures.push(name.clone());
+                }
+                if let Some(what) = self.s.picture_for.take() {
+                    self.wear_picture(what, name);
+                }
+            }
+            Msg::PictureKept(Ok(_)) => self.s.picture_for = None,
+            Msg::PictureKept(Err(failure)) => {
+                self.s.picture_for = None;
+                self.alert(failure.text(self.s.t()));
+            }
+            // The user went elsewhere: nothing of ours stays open over their work.
+            Msg::Deactivated => {
+                self.rest();
+                self.edit(EditMsg::Blur);
+                self.release();
+                self.close_folder();
+                self.s.settings = None;
+            }
+            Msg::Fonts { all, fetched } => {
+                (self.s.fonts, self.s.fonts_fetched) = (all, fetched);
+                self.want_font();
+            }
+            Msg::FontFetched(Ok(family)) if is_font_name(&family) => {
+                self.s.font_busy = false;
+                (self.s.look.font, self.s.look.font_fetched) = (Some(family.clone()), true);
+                self.toast(fill(self.s.t().toast_font, &[&family]), None);
+                self.save();
+            }
+            Msg::FontFetched(Ok(_)) => self.s.font_busy = false,
+            Msg::FontFetched(Err(failure)) => {
+                self.s.font_busy = false;
+                self.alert(failure.text(self.s.t()));
+            }
+            Msg::PanelHover(inside) => self.panel_hover(inside),
+            Msg::PointerLeft => self.rest(),
+            Msg::Listed { dir, result, total } => self.listed(&dir, result, total),
+            Msg::Counted { tab, found, id, again } => self.counted(tab, found, id, again),
+            Msg::DiskChanged => self.disk_changed(),
+            Msg::DirMoved { from, to } => self.follow(&from, &to),
+            Msg::Fs(result) => self.fs_done(result),
+            Msg::Found { dir, query, entries } => self.found(&dir, &query, entries),
+            Msg::Notice(text) => self.alert(text),
+            Msg::FolderPicked(Some(path)) => self.add_folder(path, false),
+            Msg::FolderPicked(None) => {}
+            Msg::FoldersDropped(dirs) => {
+                self.s.dropping = false;
+                dirs.into_iter().for_each(|dir| self.add_folder(dir, false));
+            }
+            Msg::DropHover(over) => {
+                self.s.dropping = over;
+                if over {
+                    self.rest();
+                }
+            }
+            Msg::SystemLook(look) => self.s.sys = look,
+            Msg::Toggles(toggles) => self.s.toggles = toggles,
+            Msg::Screen { size, taskbar } => (self.s.screen, self.s.taskbar) = (size, taskbar),
+            Msg::Neighbours(edges) => {
+                self.s.shared_edges = edges;
+                self.leave_closed_edge();
+            }
+            Msg::Imported(Some(cfg)) => {
+                let before = Box::new(self.s.config());
+                self.adopt(cfg);
+                self.toast(self.s.t().toast_imported.to_owned(), Some(Undo::Import(before)));
+            }
+            Msg::Imported(None) => self.alert(self.s.t().toast_import_failed.to_owned()),
+            Msg::Exported(true) => self.toast(self.s.t().toast_exported.to_owned(), None),
+            Msg::Exported(false) => {}
+            Msg::UpdateFound(Some(version)) if self.s.behavior.auto_update => self.install(version),
+            Msg::UpdateFound(Some(version)) => self.s.update = UpdateState::Available(version),
+            Msg::UpdateFound(None) => self.s.update = UpdateState::Current,
+            Msg::UpdateFailed(reason) => {
+                self.s.update = UpdateState::Failed(reason);
+                self.s.update_by_hand = false;
+            }
+            Msg::UpdateInstalled => self.s.restart_when_idle = true,
+        }
+    }
+
+    // ── Presence ────────────────────────────────────────────────────────────────
+
+    /// The pointer came to rest on `target`. If that is a folder whose name the panel does
+    /// not show in full, a tooltip will say it after a moment; anything else, and any
+    /// click, takes a tooltip away.
+    /// The pointer came to rest on `target`, whose place on screen is `by`: a tooltip
+    /// may be due. The pause is before the first one; while one is said, the next is
+    /// said at once.
+    fn rest_on(&mut self, target: &Target, by: Rect) {
+        let named = self.tip_of(target, by).filter(|_| self.s.behavior.tooltips);
+        if named != self.s.tip_for {
+            let at_once = named.is_some() && self.s.tip.is_some();
+            (self.s.tip_for, self.s.tip) = (named, named.filter(|_| at_once));
+            self.out.push(match named {
+                Some(_) if !at_once => Effect::Timer(TimerId::Tip, TIP_MS),
+                _ => Effect::CancelTimer(TimerId::Tip),
+            });
+        }
+    }
+
+    /// The pointer rests on nothing that has a tooltip.
+    fn rest(&mut self) {
+        self.rest_on(&Target::Panel, Rect::default());
+    }
+
+    /// What a tooltip would say about `target`: a folder's name when the panel does not
+    /// show all of it, or what a button without words does.
+    fn tip_of(&self, target: &Target, by: Rect) -> Option<Tip> {
+        let s = &*self.s;
+        if s.menu.is_some() || s.confirm.is_some() || s.drag.is_some() {
+            return None;
+        }
+        let t = s.t();
+        let hint = |text| Some(Tip::Hint { text, by });
+        match target {
+            Target::Tab(id) if !s.busy() => s.folder(*id).filter(|f| !self.name_shown(f)).map(|f| Tip::Name(f.id)),
+            // While a search is on, the same target is the field the words are typed in.
+            Target::SearchButton if s.open.as_ref().is_some_and(|open| open.search.is_none()) => hint(t.search),
+            Target::SortButton => hint(t.sort_by),
+            Target::ViewButton => hint(t.view),
+            Target::NewFolder => hint(t.new_folder),
+            Target::Back => hint(t.back),
+            Target::SearchClear => hint(t.close),
+            _ => None,
+        }
+    }
+
+    /// Whether the panel shows the folder's whole name.
+    fn name_shown(&self, folder: &Folder) -> bool {
+        view::panel::shows_whole_name(self.s, self.measure, folder)
+    }
+
+    fn panel_hover(&mut self, inside: bool) {
+        if !inside {
+            self.rest();
+        }
+        let presence = &mut self.s.presence;
+        presence.hovered = inside;
+        if !inside {
+            presence.revealed = false;
+            self.out.push(Effect::CancelTimer(TimerId::Reveal));
+        } else if self.s.panel_shown() {
+            // Already out: resting on it keeps it out after whatever pinned it goes away.
+            self.s.presence.revealed = true;
+        } else {
+            self.out.push(Effect::Timer(TimerId::Reveal, self.s.behavior.reveal_ms()));
+        }
+    }
+
+    /// The panel lingers for a moment after something on it changed.
+    fn keep(&mut self) {
+        self.s.presence.hold = true;
+        self.out.push(Effect::Timer(TimerId::Hold, HOLD_MS));
+    }
+
+    fn timer(&mut self, id: TimerId) {
+        match id {
+            TimerId::Hold => self.s.presence.hold = false,
+            TimerId::Reveal => {
+                self.s.presence.revealed = self.s.presence.hovered;
+                // About to be looked at: are the folders still where they were?
+                if self.s.presence.revealed {
+                    self.count_all();
+                }
+            }
+            TimerId::Recheck => {
+                self.s.recheck_due = false;
+                let missing = self.s.folders.iter().filter(|f| f.missing);
+                let looks = missing.map(|f| Effect::CountDir { tab: f.id, dir: f.path.clone(), id: f.dir_id, again: true });
+                self.out.extend(looks.collect::<Vec<_>>());
+            }
+            TimerId::DragScroll => {
+                self.s.drag_scrolling = false;
+                self.scroll_under_drag();
+            }
+            TimerId::Refresh => {
+                self.s.refresh_due = false;
+                self.refresh();
+                self.count_all();
+            }
+            TimerId::Toast => (self.s.toast, self.s.forgotten) = (None, 0),
+            TimerId::Die => {
+                if let Some(name) = self.s.open.as_ref().and_then(|o| o.dying.clone()) {
+                    self.recycle_item(&name);
+                }
+            }
+            TimerId::Tip => self.s.tip = self.s.tip_for,
+            TimerId::Search => self.search_now(),
+            TimerId::UpdateCheck => {
+                self.look_for_update(false);
+                self.out.push(Effect::Timer(TimerId::UpdateCheck, UPDATE_TICK_MS));
+            }
+        }
+    }
+
+    // ── Updates ─────────────────────────────────────────────────────────────────
+
+    fn look_for_update(&mut self, manual: bool) {
+        let underway = matches!(self.s.update, UpdateState::Checking | UpdateState::Downloading(_));
+        // A version already found waits for the user; a quiet look would only forget it.
+        let known = !manual && matches!(self.s.update, UpdateState::Available(_));
+        if underway || known || !(manual || self.s.behavior.check_updates) {
+            return;
+        }
+        if manual {
+            self.s.update = UpdateState::Checking;
+        }
+        self.out.push(Effect::CheckUpdate { manual });
+    }
+
+    fn install(&mut self, version: String) {
+        self.s.update = UpdateState::Downloading(version);
+        self.out.push(Effect::InstallUpdate);
+    }
+
+    /// A new version waits on disk. It takes over as soon as that interrupts nothing,
+    /// or at once when the user asked for it by hand.
+    fn restart_if_due(&mut self) {
+        if self.s.restart_when_idle && (self.s.update_by_hand || !self.s.busy()) {
+            self.s.restart_when_idle = false;
+            self.out.push(Effect::Restart);
+        }
+    }
+
+    // ── Pointer ─────────────────────────────────────────────────────────────────
+
+    fn enter(&mut self, target: &Target) {
+        let Target::Tab(id) = target else { return };
+        let idle = self.s.menu.is_none() && self.s.tab_rename.is_none() && self.s.confirm.is_none() && self.s.drag.is_none();
+        let closed = self.s.open.as_ref().is_none_or(|o| o.tab != *id);
+        if self.s.behavior.hover_open && idle && closed {
+            self.open_tab(*id);
+        }
+    }
+
+    fn context(&mut self, p: Pointer) {
+        let kind = match p.target {
+            Target::Tab(id) => MenuKind::Tab(id),
+            Target::FolderRow(id) | Target::FolderIcon(id) | Target::FolderPin(id) => MenuKind::Folder(id),
+            Target::Panel | Target::Gear | Target::ListAll | Target::StripPrev | Target::StripNext | Target::AddFolder => MenuKind::Panel,
+            Target::Item(name) if self.s.moving.is_none() => MenuKind::Item(name),
+            _ => return,
+        };
+        self.open_menu(kind, Anchor::At(p.at));
+    }
+
+    fn click(&mut self, p: Pointer) {
+        // A question and an open menu are modal: a click anywhere else only closes them.
+        if self.s.confirm.is_some() && !matches!(p.target, Target::Confirm | Target::ConfirmYes | Target::ConfirmNo) {
+            self.s.confirm = None;
+            return;
+        }
+        let in_menu = matches!(
+            p.target,
+            Target::MenuItem(_)
+                | Target::Menu
+                | Target::IconChoice(_)
+                | Target::PictureChoice(_)
+                | Target::PickPicture
+                | Target::ColorSpot
+                | Target::ColorHue
+                | Target::ColorField
+                | Target::ScrollBar(_)
+        );
+        if self.s.menu.is_some() && !in_menu {
+            self.s.menu = None;
+            return;
+        }
+        // A search with nothing in it, left alone, goes away with the next click that is
+        // not on the search itself.
+        let idle =
+            self.s.open.as_ref().and_then(|o| o.search.as_ref()).is_some_and(|search| !search.typing && search.query.trim().is_empty());
+        if idle && !matches!(p.target, Target::SearchButton | Target::SearchClear) {
+            self.end_search();
+        }
+        match p.target {
+            Target::Tab(id) => self.toggle_tab(id),
+            Target::StripPrev => self.page_strip(-1.0),
+            Target::StripNext => self.page_strip(1.0),
+            Target::ListAll => self.open_menu(MenuKind::AllFolders, Anchor::Under(p.rect)),
+            Target::AddFolder => self.open_menu(MenuKind::AddFolder, Anchor::Under(p.rect)),
+            Target::Gear => self.toggle_settings(None),
+            Target::Back => self.go_to_depth(self.s.open.as_ref().map_or(0, |o| o.rel.len().saturating_sub(1))),
+            Target::Crumb(depth) => self.go_to_depth(depth),
+            Target::CrumbDots => self.open_menu(MenuKind::Crumbs, Anchor::Under(p.rect)),
+            Target::NewFolder => self.new_folder(),
+            Target::SearchButton => self.start_search(),
+            Target::SearchClear => self.end_search(),
+            Target::SortButton => self.open_menu(MenuKind::Sort, Anchor::Under(p.rect)),
+            Target::ViewButton => self.open_menu(MenuKind::View, Anchor::Under(p.rect)),
+            // The title of a column orders by it; the one already ordered by turns round.
+            Target::Column(by) => {
+                let turned = self.s.behavior.sort == by && !self.s.behavior.sort_desc;
+                self.sort_by(by, turned);
+            }
+            Target::Item(name) => self.activate_item(&name),
+            Target::ItemMore(name) if self.s.moving.is_none() => self.open_menu(MenuKind::Item(name), Anchor::Under(p.rect)),
+            Target::MoveCancel => self.s.moving = None,
+            Target::MoveHere => self.move_here(),
+            Target::AskCancel => self.with_open(|open| open.ask = None),
+            Target::AskDontAsk => self.with_open(|open| {
+                if let Some(ask) = &mut open.ask {
+                    ask.dont_ask = !ask.dont_ask;
+                }
+            }),
+            Target::AskConfirm => self.confirm_delete(),
+            Target::MenuItem(index) => self.pick(index),
+            Target::IconChoice(index) => self.choose_icon(index),
+            Target::PictureChoice(index) => {
+                if let (Some(Menu { kind: MenuKind::Icons(what), .. }), Some(name)) =
+                    (self.s.menu.take(), self.s.pictures.get(index).cloned())
+                {
+                    self.wear_picture(what, name);
+                }
+            }
+            Target::PickPicture => {
+                if let Some(Menu { kind: MenuKind::Icons(what), .. }) = self.s.menu.take() {
+                    self.s.picture_for = Some(what);
+                    self.out.push(Effect::PickPicture);
+                }
+            }
+            // The square and the line of hues answer to being held, not to a click.
+            Target::ColorSpot | Target::ColorHue => {}
+            Target::ColorField => {
+                if let Some(Menu { kind: MenuKind::Colors { hsv, typing, .. }, .. }) = &mut self.s.menu {
+                    *typing = Some(hsv.color().to_hex());
+                }
+            }
+            Target::ConfirmYes => self.confirmed(),
+            Target::ConfirmNo => self.s.confirm = None,
+            Target::Undo => self.undo(),
+            Target::ToastClose => {
+                self.s.toast = None;
+                self.out.push(Effect::CancelTimer(TimerId::Toast));
+            }
+            Target::SettingsClose => self.s.settings = None,
+            Target::SettingsMore => self.open_menu(MenuKind::SettingsActions, Anchor::Under(p.rect)),
+            Target::SettingsTab(tab) => self.show_settings(tab),
+            Target::Switch(key) => self.flip(key),
+            Target::Seg(key, index) => self.choose(key, index, p.rect),
+            Target::Swatch(key, index) => self.swatch(key, index, p.rect),
+            Target::Range(key) => self.set_range(key, (p.at.x - p.rect.x) / p.rect.w.max(1.0)),
+            Target::Button(key) => self.press(key, p.rect),
+            Target::FolderIcon(id) => self.open_menu(MenuKind::Icons(IconFor::Tab(id)), Anchor::Under(p.rect)),
+            Target::FolderPin(id) => self.toggle_pin(id),
+            Target::ItemMore(_)
+            | Target::FolderRow(_)
+            | Target::Flyout
+            | Target::Panel
+            | Target::Menu
+            | Target::Toast
+            | Target::Confirm
+            | Target::Settings
+            | Target::ScrollBar(_)
+            | Target::OpenMark
+            | Target::Deco(_) => {}
+        }
+    }
+
+    /// The scroll bar of `surface` was pressed or dragged to `fraction` of its length.
+    fn scroll_to(&mut self, surface: Surface, fraction: f32) {
+        match surface {
+            Surface::Panel => {}
+            Surface::Flyout => {
+                let info = view::flyout::scroll_info(self.s, self.measure);
+                self.with_open(|open| open.scroll = view::scroll_at(fraction, info));
+            }
+            Surface::Settings => self.s.settings_scroll = view::scroll_at(fraction, view::settings::scroll_info(self.s, self.measure)),
+            Surface::Menu => {
+                let info = view::menu::scroll_info(self.s, self.measure);
+                if let Some(menu) = &mut self.s.menu {
+                    menu.scroll = view::scroll_at(fraction, info);
+                }
+            }
+        }
+    }
+
+    fn wheel(&mut self, surface: Surface, delta: f32) {
+        match surface {
+            Surface::Panel if self.s.behavior.wheel => {
+                let info = view::panel::layout(self.s, self.measure).scroll;
+                self.s.strip_scroll = clamp_scroll(self.s.strip_scroll + delta, info);
+            }
+            Surface::Panel => {}
+            Surface::Flyout => {
+                let info = view::flyout::scroll_info(self.s, self.measure);
+                self.with_open(|open| open.scroll = clamp_scroll(open.scroll + delta, info));
+            }
+            Surface::Settings => {
+                let info = view::settings::scroll_info(self.s, self.measure);
+                self.s.settings_scroll = clamp_scroll(self.s.settings_scroll + delta, info);
+            }
+            Surface::Menu => {
+                let info = view::menu::scroll_info(self.s, self.measure);
+                if let Some(menu) = &mut self.s.menu {
+                    menu.scroll = clamp_scroll(menu.scroll + delta, info);
+                }
+            }
+        }
+    }
+
+    // ── The keyboard ────────────────────────────────────────────────────────────
+
+    fn key(&mut self, surface: Surface, key: Key, mods: Mods) {
+        self.rest();
+        if key == Key::Escape {
+            return self.dismiss();
+        }
+        if self.s.confirm.is_some() {
+            if key == Key::Enter {
+                self.confirmed();
+            }
+        } else if self.s.menu.is_some() {
+            self.menu_key(key);
+        } else if mods == (Mods { ctrl: true, ..Mods::default() }) && key == Key::Char(',') {
+            self.toggle_settings(None);
+        } else {
+            match surface {
+                Surface::Flyout => self.flyout_key(key, mods),
+                Surface::Settings => self.settings_key(key, mods),
+                Surface::Panel | Surface::Menu => {}
+            }
+        }
+    }
+
+    /// In a menu the arrows go from item to item, and Enter takes the one they are on.
+    /// A menu that is not a list (icons, colours) only scrolls.
+    fn menu_key(&mut self, key: Key) {
+        let items = menu_items(self.s);
+        let cursor = self.s.menu.as_ref().and_then(|m| m.cursor);
+        let able: Vec<usize> = items.iter().enumerate().filter(|(_, item)| item.enabled).map(|(at, _)| at).collect();
+        let step = |by: isize| {
+            let here = cursor.and_then(|at| able.iter().position(|a| *a == at));
+            let next = match here {
+                Some(here) => (here as isize + by).rem_euclid(able.len().max(1) as isize) as usize,
+                None if by > 0 => 0,
+                None => able.len().saturating_sub(1),
+            };
+            able.get(next).copied()
+        };
+        let to = match key {
+            Key::Enter => return cursor.map_or((), |at| self.pick(at)),
+            Key::Up | Key::Down if able.is_empty() => return self.wheel(Surface::Menu, if key == Key::Up { -KEY_STEP } else { KEY_STEP }),
+            Key::Up => step(-1),
+            Key::Down => step(1),
+            Key::Home => able.first().copied(),
+            Key::End => able.last().copied(),
+            _ => return,
+        };
+        let scroll = to.and_then(|at| view::menu::scroll_showing(self.s, at));
+        if let Some(menu) = &mut self.s.menu {
+            menu.cursor = to.or(menu.cursor);
+            menu.scroll = scroll.unwrap_or(menu.scroll);
+        }
+    }
+
+    fn settings_key(&mut self, key: Key, mods: Mods) {
+        let page = view::settings::scroll_info(self.s, self.measure).page;
+        match key {
+            Key::Tab if mods.ctrl => {
+                let tabs = SettingsTab::ALL;
+                let at = tabs.iter().position(|tab| Some(*tab) == self.s.settings).unwrap_or(0);
+                let next = if mods.shift { at + tabs.len() - 1 } else { at + 1 } % tabs.len();
+                self.show_settings(tabs[next]);
+            }
+            Key::Up => self.wheel(Surface::Settings, -KEY_STEP),
+            Key::Down => self.wheel(Surface::Settings, KEY_STEP),
+            Key::PageUp => self.wheel(Surface::Settings, -page),
+            Key::PageDown => self.wheel(Surface::Settings, page),
+            Key::Home => self.wheel(Surface::Settings, f32::MIN),
+            Key::End => self.wheel(Surface::Settings, f32::MAX),
+            _ => {}
+        }
+    }
+
+    /// The name of the entry the keyboard is on.
+    fn under_cursor(&self) -> Option<String> {
+        let open = self.s.open.as_ref()?;
+        open.shown().get(open.cursor?).map(|entry| entry.name.clone())
+    }
+
+    fn flyout_key(&mut self, key: Key, mods: Mods) {
+        let Some(open) = &self.s.open else { return };
+        if open.ask.is_some() {
+            if key == Key::Enter {
+                self.confirm_delete();
+            }
+            return;
+        }
+        let plain = mods == Mods::default();
+        let only = |ctrl, shift, alt| mods == Mods { ctrl, shift, alt };
+        let found = open.searched();
+        let depth = open.rel.len();
+        let here = self.under_cursor();
+        match key {
+            Key::Char('f') if only(true, false, false) => self.start_search(),
+            Key::F3 if plain => self.start_search(),
+            Key::Char('n') if only(true, true, false) => self.new_folder(),
+            Key::F5 if plain => {
+                self.refresh();
+                self.count_all();
+            }
+            Key::Tab if mods.ctrl && !mods.alt => self.next_tab(if mods.shift { -1 } else { 1 }),
+            // Up a level: Backspace as in File Explorer, Alt+Left and Alt+Up as everywhere.
+            Key::Back if plain && depth > 0 => self.go_up(),
+            Key::Left | Key::Up if only(false, false, true) && depth > 0 => self.go_up(),
+            Key::Enter if only(false, false, true) => {
+                if let Some(name) = here {
+                    self.properties_of(&name);
+                }
+            }
+            Key::Enter if only(true, false, false) => {
+                if let (Some(dir), Some(name)) = (self.s.open_dir(), here) {
+                    self.out.push(Effect::Reveal(dir.join(name)));
+                }
+            }
+            Key::Enter if plain => {
+                if let Some(name) = here {
+                    self.activate_item(&name);
+                    // Arrows go on from the top of wherever Enter led.
+                    self.with_open(|open| open.cursor = open.cursor.or(Some(0)));
+                }
+            }
+            Key::F2 if plain && !found => {
+                if let Some(name) = here {
+                    self.with_open(|open| open.rename = Some(Rename { value: name.clone(), name, error: false }));
+                }
+            }
+            Key::Delete if plain && !found => {
+                if let Some(name) = here {
+                    self.ask_delete(name);
+                }
+            }
+            Key::Menu => self.menu_under_cursor(),
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown if !mods.alt => {
+                self.move_cursor(key);
+            }
+            Key::Char(typed) if plain || only(false, true, false) => self.jump_to(typed),
+            _ => {}
+        }
+    }
+
+    /// Asks Windows for its Properties window of an entry. The folder window goes away
+    /// first: it lies over everything, and would lie over that too.
+    fn properties_of(&mut self, name: &str) {
+        let Some(dir) = self.s.open_dir() else { return };
+        self.close_folder();
+        self.out.push(Effect::Properties(dir.join(name)));
+    }
+
+    fn start_search(&mut self) {
+        self.quiet();
+        self.with_open(|open| {
+            let on_show = open.shown().len();
+            let search = open.search.get_or_insert_with(|| Search { keep: on_show, ..Search::default() });
+            search.typing = true;
+        });
+    }
+
+    /// Up one level; the keyboard lands on the folder that was left.
+    fn go_up(&mut self) {
+        let Some(open) = &self.s.open else { return };
+        let left = open.rel.last().cloned();
+        self.go_to_depth(open.rel.len().saturating_sub(1));
+        self.with_open(|open| open.pending_cursor = left);
+    }
+
+    /// The folder on the panel after the open one, or before it; round at the ends.
+    fn next_tab(&mut self, by: isize) {
+        let tabs: Vec<TabId> = self.s.on_panel().map(|f| f.id).collect();
+        let Some(at) = self.s.open.as_ref().and_then(|open| tabs.iter().position(|id| *id == open.tab)) else { return };
+        let next = tabs[(at as isize + by).rem_euclid(tabs.len() as isize) as usize];
+        if tabs.len() > 1 {
+            self.open_tab(next);
+        }
+    }
+
+    fn move_cursor(&mut self, key: Key) {
+        let Some(l) = view::flyout::layout(self.s, self.measure) else { return };
+        let Some(open) = &self.s.open else { return };
+        let (count, columns) = (open.shown().len(), l.columns.max(1));
+        if count == 0 {
+            return;
+        }
+        let page = ((l.grid.h / l.pitch).floor().max(1.0) as usize) * columns;
+        let last = count - 1;
+        let to = match (open.cursor.map(|at| at.min(last)), key) {
+            // The first press lands on the first entry in view.
+            (None, Key::End) => last,
+            (None, _) => (((open.scroll / l.pitch).ceil() as usize) * columns).min(last),
+            (Some(at), Key::Left) => at.saturating_sub(1),
+            (Some(at), Key::Right) => (at + 1).min(last),
+            (Some(at), Key::Up) => {
+                if at >= columns {
+                    at - columns
+                } else {
+                    at
+                }
+            }
+            (Some(at), Key::Down) => {
+                if at + columns <= last {
+                    at + columns
+                } else {
+                    at
+                }
+            }
+            (Some(at), Key::PageUp) => at.saturating_sub(page),
+            (Some(at), Key::PageDown) => (at + page).min(last),
+            (Some(_), Key::Home) => 0,
+            (Some(_), _) => last,
+        };
+        let scroll = l.scroll_showing(to, open.scroll.clamp(0.0, l.scroll.max));
+        self.with_open(|open| (open.cursor, open.scroll) = (Some(to), scroll));
+    }
+
+    /// Typing a character goes to the next entry whose name begins with it.
+    fn jump_to(&mut self, typed: char) {
+        let Some(open) = &self.s.open else { return };
+        let begins = |entry: &Entry| entry.label().chars().next().is_some_and(|first| first.to_lowercase().eq(typed.to_lowercase()));
+        let count = open.shown().len();
+        let from = open.cursor.map_or(0, |at| at + 1);
+        let hit = (0..count).map(|step| (from + step) % count).find(|at| begins(&open.shown()[*at]));
+        let (Some(to), Some(l)) = (hit, view::flyout::layout(self.s, self.measure)) else { return };
+        let scroll = l.scroll_showing(to, open.scroll.clamp(0.0, l.scroll.max));
+        self.with_open(|open| (open.cursor, open.scroll) = (Some(to), scroll));
+    }
+
+    fn menu_under_cursor(&mut self) {
+        let (Some(name), Some(l), Some(open)) = (self.under_cursor(), view::flyout::layout(self.s, self.measure), &self.s.open) else {
+            return;
+        };
+        let Some(at) = open.cursor else { return };
+        if self.s.moving.is_none() {
+            let tile = l.tile(at, open.scroll.clamp(0.0, l.scroll.max)).shifted(l.rect.x, l.rect.y);
+            let spot = Rect::new(tile.x + tile.w / 2.0, tile.y + 8.0, 0.0, tile.h / 2.0);
+            self.open_menu(MenuKind::Item(name), Anchor::Under(spot));
+            if let Some(menu) = &mut self.s.menu {
+                menu.cursor = Some(0);
+            }
+        }
+    }
+
+    fn dismiss(&mut self) {
+        // `||` stops at the first thing that was there to put away: one layer per press.
+        let s = &mut *self.s;
+        let in_window = |s: &mut AppState| {
+            s.open.as_mut().is_some_and(|o| o.rename.take().is_some() || o.ask.take().is_some() || o.search.take().is_some())
+        };
+        let put_away = s.confirm.take().is_some()
+            || s.drag.take().is_some()
+            || s.menu.take().is_some()
+            || s.tab_rename.take().is_some()
+            || in_window(s)
+            || s.moving.take().is_some();
+        if put_away {
+            return;
+        }
+        if s.open.is_some() {
+            self.close_folder();
+        } else {
+            s.settings = None;
+        }
+    }
+
+    // ── Small helpers ───────────────────────────────────────────────────────────
+
+    fn with_open(&mut self, change: impl FnOnce(&mut OpenFolder)) {
+        if let Some(open) = &mut self.s.open {
+            change(open);
+        }
+    }
+
+    /// Puts away the small transient things: menu, renames, questions.
+    fn quiet(&mut self) {
+        self.s.menu = None;
+        self.s.confirm = None;
+        self.s.tab_rename = None;
+        self.with_open(|open| {
+            open.rename = None;
+            open.ask = None;
+        });
+    }
+
+    fn open_menu(&mut self, kind: MenuKind, anchor: Anchor) {
+        self.quiet();
+        self.s.menu = Some(Menu { kind, anchor, scroll: 0.0, cursor: None });
+    }
+
+    /// Says what was done, with a way to take it back. Not said at all when the user
+    /// would rather not be told.
+    fn toast(&mut self, text: String, undo: Option<Undo>) {
+        if self.s.behavior.toasts {
+            self.say(text, undo, false);
+        }
+    }
+
+    /// Says that something went wrong. This is always said.
+    fn alert(&mut self, text: String) {
+        self.say(text, None, true);
+    }
+
+    fn say(&mut self, text: String, undo: Option<Undo>, problem: bool) {
+        self.s.forgotten = 0;
+        self.s.generation += 1;
+        self.s.toast = Some(Toast { text, undo, problem, id: self.s.generation });
+        self.out.push(Effect::Timer(TimerId::Toast, TOAST_MS));
+    }
+
+    fn save(&mut self) {
+        self.out.push(Effect::SaveConfig);
+    }
+
+    fn refresh(&mut self) {
+        if let Some(dir) = self.s.open_dir() {
+            self.out.push(Effect::ListDir(dir));
+        }
+    }
+
+    /// A count came back: the folder's directory holds so many entries, or is gone.
+    /// A look at a folder's directory came back.
+    fn counted(&mut self, tab: TabId, found: Found, id: Option<DirId>, again: bool) {
+        let Some(folder) = self.s.folder_mut(tab) else { return };
+        let missing = !matches!(found, Found::Holds(_));
+        folder.missing = missing;
+        if let Found::Holds(count) = found {
+            folder.count = Some(count);
+        }
+        // The identity is kept with the settings, so that a rename made while the
+        // program is not running is followed too.
+        if id.is_some() && folder.dir_id != id {
+            folder.dir_id = id;
+            self.save();
+        }
+        // A folder that is not there cannot stay open.
+        if missing && self.s.open.as_ref().is_some_and(|open| open.tab == tab) {
+            self.close_folder();
+        }
+        match (found, again) {
+            // Still gone on the second look: there is nothing left to list. A folder on
+            // a drive that is not connected is another matter, and is kept.
+            (Found::Gone, true) => {
+                self.s.folders.retain(|f| f.id != tab);
+                let gone = self.s.forgotten + 1;
+                self.toast(fill(self.s.t().toast_gone, &[&gone.to_string()]), None);
+                self.s.forgotten = gone;
+                self.save();
+            }
+            (Found::Gone, false) if !std::mem::replace(&mut self.s.recheck_due, true) => {
+                self.out.push(Effect::Timer(TimerId::Recheck, RECHECK_MS));
+            }
+            _ => {}
+        }
+    }
+
+    /// The shell says the disk changed. What exactly is found out by looking, a moment
+    /// later, when whatever is going on has had time to finish.
+    fn disk_changed(&mut self) {
+        if !std::mem::replace(&mut self.s.refresh_due, true) {
+            self.out.push(Effect::Timer(TimerId::Refresh, REFRESH_MS));
+        }
+    }
+
+    /// A directory was renamed or moved: the folders in it, and the icons chosen for
+    /// what lies in it, go with it. A folder still called by its directory's old name
+    /// takes the new one.
+    fn follow(&mut self, from: &Path, to: &Path) {
+        let depth = from.components().count();
+        let moved = |path: &Path| {
+            let rest: PathBuf = path.components().skip(depth).collect();
+            is_within(path, from).then(|| if rest.as_os_str().is_empty() { to.to_owned() } else { to.join(rest) })
+        };
+        let taken: Vec<PathBuf> = self.s.folders.iter().map(|f| f.path.clone()).collect();
+        let mut changed = false;
+        for folder in &mut self.s.folders {
+            let Some(path) = moved(&folder.path).filter(|path| !taken.iter().any(|other| same_path(other, path))) else { continue };
+            if same_path(&folder.path, from) && folder.title == file_name(from) {
+                folder.title = clean_title(&file_name(to)).unwrap_or_else(|| folder.title.clone());
+                if !folder.own_icon {
+                    folder.icon = Icon::for_folder_name(&folder.title);
+                }
+            }
+            (folder.path, folder.missing, changed) = (path, false, true);
+        }
+        for choice in &mut self.s.icon_choices {
+            if let Some(path) = moved(&choice.path) {
+                (choice.path, changed) = (path, true);
+            }
+        }
+        if changed {
+            self.save();
+            self.refresh();
+            self.count_all();
+        }
+    }
+
+    fn count_all(&mut self) {
+        let jobs = self.s.pinned().map(|f| Effect::CountDir { tab: f.id, dir: f.path.clone(), id: f.dir_id, again: false });
+        self.out.extend(jobs.collect::<Vec<_>>());
+    }
+
+    // ── Panel folders ───────────────────────────────────────────────────────────
+
+    fn toggle_tab(&mut self, id: TabId) {
+        if self.s.open.as_ref().is_some_and(|o| o.tab == id) {
+            self.close_folder();
+        } else {
+            self.open_tab(id);
+        }
+    }
+
+    fn close_folder(&mut self) {
+        self.quiet();
+        self.s.open = None;
+        self.s.moving = None;
+    }
+
+    fn open_tab(&mut self, id: TabId) {
+        let Some(folder) = self.s.folder(id).filter(|f| f.pinned && !f.missing) else { return };
+        let (dir, expected) = (folder.path.clone(), folder.count.unwrap_or(0));
+        self.quiet();
+        self.s.generation += 1;
+        self.s.open = Some(OpenFolder {
+            tab: id,
+            rel: Vec::new(),
+            listing: Listing::Loading,
+            expected,
+            cursor: None,
+            pending_cursor: None,
+            total: 0,
+            scroll: 0.0,
+            rename: None,
+            ask: None,
+            dying: None,
+            flash: None,
+            search: None,
+            pending_rename: None,
+            generation: self.s.generation,
+        });
+        self.reveal_tab(id);
+        self.out.push(Effect::ListDir(dir));
+    }
+
+    /// Scrolls the strip just far enough to bring the whole tab into view.
+    fn reveal_tab(&mut self, id: TabId) {
+        let layout = view::panel::layout(self.s, self.measure);
+        let Some(tab) = layout.tabs.iter().find(|t| t.id == id) else { return };
+        let (start, end) = (tab.start, tab.start + tab.len);
+        let scroll = self.s.strip_scroll;
+        let target = if start < scroll {
+            start - 8.0
+        } else if end > scroll + layout.scroll.page {
+            end - layout.scroll.page + 8.0
+        } else {
+            scroll
+        };
+        self.s.strip_scroll = clamp_scroll(target, layout.scroll);
+    }
+
+    fn page_strip(&mut self, direction: f32) {
+        let info = view::panel::layout(self.s, self.measure).scroll;
+        self.s.strip_scroll = clamp_scroll(self.s.strip_scroll + direction * 0.7 * info.page, info);
+    }
+
+    fn shift_tab(&mut self, id: TabId, by: i8) {
+        let count = self.s.on_panel().count();
+        let Some(at) = self.s.on_panel().position(|f| f.id == id) else { return };
+        let Some(to) = at.checked_add_signed(isize::from(by)).filter(|to| *to < count) else { return };
+        self.place_pinned(id, to);
+        self.quiet();
+        self.save();
+        self.keep();
+    }
+
+    /// Moves a folder so that it is the `index`-th of those the panel shows. Folders the
+    /// panel does not show keep their places among the rest.
+    fn place_pinned(&mut self, id: TabId, index: usize) {
+        let folders = &mut self.s.folders;
+        let shown = |f: &Folder| f.pinned && !f.missing;
+        let Some(from) = folders.iter().position(|f| f.id == id) else { return };
+        if folders[..from].iter().filter(|f| shown(f)).count() == index {
+            return;
+        }
+        let folder = folders.remove(from);
+        let to = folders.iter().enumerate().filter(|(_, f)| shown(f)).nth(index).map_or(folders.len(), |(at, _)| at);
+        folders.insert(to, folder);
+    }
+
+    fn toggle_pin(&mut self, id: TabId) {
+        match self.s.folder(id).map(|f| f.pinned) {
+            Some(true) => self.unpin(id),
+            Some(false) => self.pin(id),
+            None => {}
+        }
+    }
+
+    /// Takes a folder off the list altogether. Its directory is not touched.
+    fn forget(&mut self, id: TabId) {
+        let snapshot = self.s.folders.clone();
+        let Some(title) = self.s.folder(id).map(|f| f.title.clone()) else { return };
+        if self.s.open.as_ref().is_some_and(|o| o.tab == id) {
+            self.close_folder();
+        }
+        self.s.folders.retain(|f| f.id != id);
+        self.toast(fill(self.s.t().toast_forgotten, &[&title]), Some(Undo::Folders(snapshot)));
+        self.save();
+    }
+
+    fn unpin(&mut self, id: TabId) {
+        let snapshot = self.s.folders.clone();
+        let Some(folder) = self.s.folder_mut(id) else { return };
+        folder.pinned = false;
+        let title = folder.title.clone();
+        if self.s.open.as_ref().is_some_and(|o| o.tab == id) {
+            self.close_folder();
+        }
+        self.quiet();
+        self.toast(fill(self.s.t().toast_unpinned, &[&title]), Some(Undo::Folders(snapshot)));
+        self.save();
+        self.keep();
+    }
+
+    /// A folder returning to the panel goes to its end.
+    fn pin(&mut self, id: TabId) {
+        let Some(at) = self.s.folders.iter().position(|f| f.id == id) else { return };
+        let mut folder = self.s.folders.remove(at);
+        folder.pinned = true;
+        self.out.push(Effect::CountDir { tab: id, dir: folder.path.clone(), id: folder.dir_id, again: false });
+        self.s.folders.push(folder);
+        self.quiet();
+        self.save();
+        self.keep();
+    }
+
+    fn add_folder(&mut self, path: PathBuf, rename: bool) {
+        let known = self.s.folders.iter().find(|f| same_path(&f.path, &path)).map(|f| f.id);
+        let id = if let Some(id) = known {
+            self.pin(id);
+            id
+        } else if !path.is_absolute() {
+            return;
+        } else if self.s.folders.len() >= MAX_FOLDERS {
+            self.alert(self.s.t().toast_too_many.to_owned());
+            return;
+        } else {
+            let id = TabId(self.s.next_tab);
+            self.s.next_tab += 1;
+            let title = title_from_path(&path);
+            self.out.push(Effect::CountDir { tab: id, dir: path.clone(), id: None, again: false });
+            self.s.folders.push(Folder {
+                id,
+                icon: Icon::for_folder_name(&title),
+                own_icon: false,
+                picture: None,
+                path,
+                title,
+                pinned: true,
+                count: None,
+                missing: false,
+                dir_id: None,
+            });
+            self.save();
+            self.keep();
+            id
+        };
+        self.reveal_tab(id);
+        if rename {
+            let value = self.s.folder(id).map(|f| f.title.clone()).unwrap_or_default();
+            self.s.tab_rename = Some(TabRename { tab: id, value });
+        }
+    }
+
+    fn new_panel_folder(&mut self) {
+        let name = self.s.t().new_folder_name.to_owned();
+        self.out.push(Effect::Fs(FsRequest::CreatePanelFolder { name }));
+    }
+
+    // ── Carrying a folder to a new place ────────────────────────────────────────
+
+    /// The coordinate that matters to a drag on this surface: folders move along the
+    /// panel, and down the list in the settings window.
+    fn along(&self, surface: Surface, at: Point) -> f32 {
+        if surface == Surface::Settings || self.s.look.position.is_vertical() { at.y } else { at.x }
+    }
+
+    fn grab(&mut self, surface: Surface, target: Target, at: Point, rect: Rect) {
+        let id = match (surface, target) {
+            (Surface::Panel, Target::Tab(id)) if self.s.behavior.drag_reorder => id,
+            (Surface::Settings, Target::FolderRow(id)) => id,
+            _ => return,
+        };
+        self.close_folder();
+        let (pos, start) = (self.along(surface, at), self.along(surface, Point::new(rect.x, rect.y)));
+        self.s.drag = Some(Drag { id, place: surface, at: pos, grab: pos - start });
+    }
+
+    fn carry(&mut self, at: Point) {
+        let Some(place) = self.s.drag.map(|d| d.place) else { return };
+        let pos = self.along(place, at);
+        let Some(drag) = self.s.drag.as_mut() else { return };
+        drag.at = pos;
+        self.place_dragged();
+        self.scroll_under_drag();
+    }
+
+    /// Puts the folder in hand where its middle has got to.
+    fn place_dragged(&mut self) {
+        let Some(drag) = self.s.drag else { return };
+        let slots: Vec<Slot> = match drag.place {
+            Surface::Panel => view::panel::slots(self.s, self.measure),
+            _ => view::settings::folder_slots(self.s, self.measure),
+        };
+        let Some(own) = slots.iter().find(|slot| slot.id == drag.id) else { return };
+        // It takes the place of whatever its middle has passed.
+        let middle = drag.at - drag.grab + own.len / 2.0;
+        let index = slots.iter().filter(|slot| slot.id != drag.id && slot.start + slot.len / 2.0 < middle).count();
+        self.place_pinned(drag.id, index);
+    }
+
+    /// A folder held near an end of what it is dragged along brings that end closer:
+    /// the list scrolls a step, the folder takes its new place, and the next step is
+    /// due a moment later for as long as it is held there and there is further to go.
+    fn scroll_under_drag(&mut self) {
+        let Some(drag) = self.s.drag else { return };
+        let (start, end) = match drag.place {
+            Surface::Settings => view::settings::list_span(self.s, self.measure),
+            _ => view::panel::strip_span(self.s, self.measure),
+        };
+        let step = if drag.at < start + DRAG_SCROLL_EDGE {
+            -DRAG_SCROLL_STEP
+        } else if drag.at > end - DRAG_SCROLL_EDGE {
+            DRAG_SCROLL_STEP
+        } else {
+            return;
+        };
+        if self.s.drag_scrolling {
+            return;
+        }
+        let before = (self.s.settings_scroll, self.s.strip_scroll);
+        match drag.place {
+            Surface::Settings => self.wheel(Surface::Settings, step),
+            _ => {
+                let info = view::panel::layout(self.s, self.measure).scroll;
+                self.s.strip_scroll = clamp_scroll(self.s.strip_scroll + step, info);
+            }
+        }
+        if before != (self.s.settings_scroll, self.s.strip_scroll) {
+            self.place_dragged();
+            self.s.drag_scrolling = true;
+            self.out.push(Effect::Timer(TimerId::DragScroll, DRAG_SCROLL_MS));
+        }
+    }
+
+    fn release(&mut self) {
+        self.s.drag_scrolling = false;
+        if self.s.drag.take().is_some() {
+            self.save();
+            self.keep();
+        }
+    }
+
+    // ── Inside a folder ─────────────────────────────────────────────────────────
+
+    fn navigate(&mut self, rel: Vec<String>) {
+        self.s.generation += 1;
+        let generation = self.s.generation;
+        self.s.menu = None;
+        self.with_open(|open| {
+            *open = OpenFolder {
+                tab: open.tab,
+                rel,
+                listing: Listing::Loading,
+                // Until the new directory is read the window keeps the room it has.
+                expected: open.shown().len(),
+                cursor: None,
+                pending_cursor: None,
+                total: 0,
+                scroll: 0.0,
+                rename: None,
+                ask: None,
+                dying: None,
+                flash: None,
+                search: None,
+                pending_rename: None,
+                generation,
+            };
+        });
+        self.refresh();
+    }
+
+    fn go_to_depth(&mut self, depth: usize) {
+        let Some(open) = &self.s.open else { return };
+        if depth < open.rel.len() {
+            self.navigate(open.rel[..depth].to_vec());
+        }
+    }
+
+    fn entry(&self, name: &str) -> Option<&Entry> {
+        self.s.open.as_ref()?.shown().iter().find(|e| e.name == name)
+    }
+
+    fn activate_item(&mut self, name: &str) {
+        let (Some(dir), Some(is_dir)) = (self.s.open_dir(), self.entry(name).map(Entry::is_dir)) else { return };
+        let carried = self.s.moving.as_ref();
+        if is_dir {
+            // A folder cannot be entered while it is the thing being moved.
+            let itself = carried.is_some_and(|m| m.name == name && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+            if !itself {
+                let mut rel = self.s.open.as_ref().map(|o| o.rel.clone()).unwrap_or_default();
+                // A folder a search found may lie several levels down.
+                rel.extend(name.split('\\').map(str::to_owned));
+                self.navigate(rel);
+            }
+        } else if carried.is_none() {
+            self.out.push(Effect::Open(dir.join(name)));
+            self.close_folder();
+        }
+    }
+
+    fn new_folder(&mut self) {
+        let Some(dir) = self.s.open_dir() else { return };
+        let Some(Listing::Ready(entries)) = self.s.open.as_ref().map(|o| &o.listing) else { return };
+        let name = unique_name(self.s.t().new_folder_name, |n| entries.iter().any(|e| same_name(&e.name, n)));
+        self.quiet();
+        // The new folder appears in the folder itself, not among what a search found.
+        self.end_search();
+        self.with_open(|open| open.scroll = 0.0);
+        self.out.push(Effect::Fs(FsRequest::MakeDir { dir, name }));
+    }
+
+    fn move_here(&mut self) {
+        let (Some(moving), Some(dir)) = (self.s.moving.as_ref(), self.s.open_dir()) else { return };
+        if move_block(moving, &dir).is_none() {
+            let from = moving.dir.join(&moving.name);
+            self.out.push(Effect::Fs(FsRequest::Move { from, to_dir: dir, undo: false }));
+        }
+    }
+
+    fn ask_delete(&mut self, name: String) {
+        if self.s.behavior.confirm_delete {
+            self.with_open(|open| open.ask = Some(Ask { name, dont_ask: false }));
+        } else {
+            self.begin_delete(name);
+        }
+    }
+
+    fn confirm_delete(&mut self) {
+        let Some(ask) = self.s.open.as_mut().and_then(|o| o.ask.take()) else { return };
+        if ask.dont_ask {
+            self.s.behavior.confirm_delete = false;
+            self.save();
+        }
+        self.begin_delete(ask.name);
+    }
+
+    fn begin_delete(&mut self, name: String) {
+        if self.s.behavior.motion {
+            self.with_open(|open| open.dying = Some(name));
+            self.out.push(Effect::Timer(TimerId::Die, DIE_MS));
+        } else {
+            self.recycle_item(&name);
+        }
+    }
+
+    fn recycle_item(&mut self, name: &str) {
+        if let (Some(dir), true) = (self.s.open_dir(), self.entry(name).is_some()) {
+            self.out.push(Effect::Fs(FsRequest::Recycle { path: dir.join(name) }));
+        }
+    }
+
+    // ── Results from the outside world ──────────────────────────────────────────
+
+    fn listed(&mut self, dir: &Path, result: Result<Vec<Entry>, Failure>, total: usize) {
+        if result.is_ok() {
+            for folder in self.s.folders.iter_mut().filter(|f| same_path(&f.path, dir)) {
+                folder.count = Some(total);
+            }
+        }
+        if self.s.open_dir().as_deref() != Some(dir) {
+            return; // An answer for a directory the window has already left.
+        }
+        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        self.with_open(|open| {
+            open.dying = None;
+            open.total = total;
+            match result {
+                Ok(mut entries) => {
+                    sort_entries(&mut entries, sort.0, sort.1);
+                    // The keyboard stays on an entry that is still there, or goes to the
+                    // one it was sent to.
+                    let sent_to = open.pending_cursor.take().and_then(|name| entries.iter().position(|e| e.name == name));
+                    open.cursor = sent_to.or(open.cursor.filter(|_| !entries.is_empty()).map(|at| at.min(entries.len() - 1)));
+                    let wanted = open.pending_rename.take();
+                    if let Some(name) = wanted.filter(|n| entries.iter().any(|e| &e.name == n)) {
+                        open.rename = Some(Rename { value: name.clone(), name, error: false });
+                    }
+                    open.listing = Listing::Ready(entries);
+                }
+                Err(failure) => open.listing = Listing::Failed(failure),
+            }
+        });
+        let info = view::flyout::scroll_info(self.s, self.measure);
+        self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+    }
+
+    fn fs_done(&mut self, result: Result<FsOutcome, Failure>) {
+        let t = self.s.t();
+        match result {
+            Err(failure) => {
+                self.s.forget_when_recycled = None;
+                self.with_open(|open| open.dying = None);
+                self.alert(failure.text(t));
+            }
+            Ok(FsOutcome::Renamed { name }) => self.with_open(|open| open.flash = Some(name)),
+            Ok(FsOutcome::MadeDir { name }) => self.with_open(|open| {
+                open.pending_rename = Some(name.clone());
+                open.flash = Some(name);
+            }),
+            Ok(FsOutcome::Moved { from, to, undo }) => {
+                self.s.moving = None;
+                let name = file_name(&to);
+                self.with_open(|open| open.flash = Some(name));
+                if let (false, Some(to_dir), Some(origin)) = (undo, to.parent(), from.parent()) {
+                    let place = self.s.folders.iter().find(|f| same_path(&f.path, to_dir));
+                    let place = place.map_or_else(|| file_name(to_dir), |f| f.title.clone());
+                    let text = fill(t.toast_moved, &[&file_name(&from), &place]);
+                    self.toast(text, Some(Undo::MoveBack { from: to.clone(), to_dir: origin.to_path_buf() }));
+                }
+                self.count_all();
+            }
+            // The Recycle Bin is where it can be brought back from.
+            Ok(FsOutcome::Recycled { name }) => {
+                // A folder deleted from the list of folders leaves the list with it.
+                if let Some(id) = self.s.forget_when_recycled.take() {
+                    self.s.folders.retain(|f| f.id != id);
+                    self.save();
+                }
+                self.toast(fill(t.toast_trashed, &[&name]), None);
+                self.count_all();
+            }
+            Ok(FsOutcome::PanelFolderCreated { path }) => self.add_folder(path, true),
+        }
+        self.refresh();
+    }
+
+    fn undo(&mut self) {
+        let Some(Toast { undo: Some(undo), .. }) = self.s.toast.take() else { return };
+        self.out.push(Effect::CancelTimer(TimerId::Toast));
+        match undo {
+            Undo::MoveBack { from, to_dir } => self.out.push(Effect::Fs(FsRequest::Move { from, to_dir, undo: true })),
+            Undo::Folders(folders) => {
+                self.s.folders = folders;
+                self.count_all();
+                self.save();
+            }
+            Undo::Settings(before) => {
+                (self.s.look, self.s.behavior) = *before;
+                self.save();
+            }
+            Undo::Import(before) => self.adopt(*before),
+        }
+    }
+
+    /// Replaces every setting and the folder list with those of `cfg`.
+    fn adopt(&mut self, cfg: Config) {
+        // Folders get new identities: nothing that names an old one may stay open.
+        self.close_folder();
+        self.s.drag = None;
+        let folders = folders_from_config(&cfg.folders);
+        self.s.next_tab = folders.len() as u32;
+        self.s.folders = folders;
+        self.s.icon_choices = cfg.icons.into_iter().filter(|c| c.path.is_absolute()).take(MAX_ICON_CHOICES).collect();
+        self.s.icon_choices.iter_mut().for_each(|choice| choice.picture = choice.picture.take().filter(|name| is_picture_name(name)));
+        (self.s.language, self.s.look, self.s.behavior) = (cfg.language, cfg.look, cfg.behavior);
+        self.s.rename_starter_folders();
+        // Settings from another machine may name a font that has to be fetched here.
+        self.s.font_asked = false;
+        self.want_font();
+        self.s.strip_scroll = 0.0;
+        self.count_all();
+        self.save();
+    }
+
+    // ── Typing ──────────────────────────────────────────────────────────────────
+
+    /// The settings name a family that was fetched from Google Fonts and is not here:
+    /// settings brought from another machine. It is fetched again, once.
+    fn want_font(&mut self) {
+        let look = &self.s.look;
+        let missing = look.font.as_ref().filter(|name| look.font_fetched && !self.s.fonts.contains(name)).cloned();
+        if let Some(family) = missing.filter(|_| !self.s.font_busy && !self.s.font_asked) {
+            (self.s.font_busy, self.s.font_asked) = (true, true);
+            self.out.push(Effect::FetchFont(family));
+        }
+    }
+
+    /// What is typed into the field for a Google Fonts link; Enter sends for the font.
+    fn edit_font_link(&mut self, msg: EditMsg) {
+        let Some(Menu { kind: MenuKind::FontLink { typing }, .. }) = &mut self.s.menu else { return };
+        match msg {
+            EditMsg::Changed(text) => *typing = text.chars().take(MAX_LINK_CHARS).collect(),
+            EditMsg::Commit => {
+                let wanted = typing.trim().to_owned();
+                self.s.menu = None;
+                if !wanted.is_empty() {
+                    self.s.font_busy = true;
+                    self.out.push(Effect::FetchFont(wanted));
+                }
+            }
+            EditMsg::Cancel | EditMsg::Blur => self.s.menu = None,
+        }
+    }
+
+    fn edit(&mut self, msg: EditMsg) {
+        if matches!(&self.s.menu, Some(Menu { kind: MenuKind::FontLink { .. }, .. })) {
+            return self.edit_font_link(msg);
+        }
+        if matches!(&self.s.menu, Some(Menu { kind: MenuKind::Colors { typing: Some(_), .. }, .. })) {
+            self.edit_color(msg);
+        } else if self.s.tab_rename.is_some() {
+            self.edit_tab(msg);
+        } else if self.s.open.as_ref().is_some_and(|o| o.rename.is_none() && o.search.as_ref().is_some_and(|s| s.typing)) {
+            self.edit_search(msg);
+        } else {
+            self.edit_item(msg);
+        }
+    }
+
+    /// The colour follows the typing as soon as what is typed is a colour.
+    fn edit_color(&mut self, msg: EditMsg) {
+        let Some(Menu { kind: MenuKind::Colors { typing, .. }, .. }) = &mut self.s.menu else { return };
+        let color = match msg {
+            EditMsg::Changed(text) => {
+                let color = parse_color(&text);
+                *typing = Some(text);
+                color
+            }
+            // Enter leaves the field only once it holds a colour.
+            EditMsg::Commit => typing.as_deref().and_then(parse_color).inspect(|_| *typing = None),
+            EditMsg::Cancel | EditMsg::Blur => {
+                *typing = None;
+                None
+            }
+        };
+        if let Some(color) = color {
+            self.tune(|hsv| *hsv = Hsv::of(color));
+        }
+    }
+
+    // ── Searching and sorting ───────────────────────────────────────────────────
+
+    fn edit_search(&mut self, msg: EditMsg) {
+        let Some(search) = self.s.open.as_mut().and_then(|o| o.search.as_mut()) else { return };
+        match msg {
+            EditMsg::Changed(text) => {
+                let query: String = text.chars().filter(|c| !c.is_control()).take(MAX_QUERY_CHARS).collect();
+                if query != search.query {
+                    // What was found belonged to the old words.
+                    if let Some(found) = &search.found {
+                        search.keep = found.len();
+                    }
+                    (search.query, search.found) = (query, None);
+                    self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
+                    self.out.push(Effect::Timer(TimerId::Search, SEARCH_PAUSE_MS));
+                }
+            }
+            EditMsg::Cancel => self.end_search(),
+            EditMsg::Commit if search.query.trim().is_empty() => self.end_search(),
+            // The field closes; what was found stays until the search is cleared. An
+            // empty search stays too for the moment: the field loses the keyboard to the
+            // very click that may be meant for the cross beside it, and that click must
+            // still find the cross there.
+            EditMsg::Commit | EditMsg::Blur => search.typing = false,
+        }
+    }
+
+    /// Typing has paused: look for what the field holds now.
+    fn search_now(&mut self) {
+        let (Some(dir), Some(open)) = (self.s.open_dir(), &self.s.open) else { return };
+        let query = open.search.as_ref().map(|s| s.query.trim().to_owned()).unwrap_or_default();
+        if !query.is_empty() {
+            self.out.push(Effect::Search { dir, query });
+        }
+    }
+
+    fn end_search(&mut self) {
+        if self.s.open.as_mut().and_then(|o| o.search.take()).is_some() {
+            self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
+            self.out.push(Effect::CancelTimer(TimerId::Search));
+        }
+    }
+
+    fn found(&mut self, dir: &Path, query: &str, mut entries: Vec<Entry>) {
+        if self.s.open_dir().as_deref() != Some(dir) {
+            return;
+        }
+        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        // An answer to words that have since been changed is not an answer.
+        if let Some(search) = self.s.open.as_mut().and_then(|o| o.search.as_mut()).filter(|s| s.query.trim() == query) {
+            sort_entries(&mut entries, sort.0, sort.1);
+            search.found = Some(entries);
+        }
+    }
+
+    fn sort_by(&mut self, by: SortBy, descending: bool) {
+        (self.s.behavior.sort, self.s.behavior.sort_desc) = (by, descending);
+        // A folder too long to be shown whole is read again: its first entries in the new
+        // order are not those it was cut down to in the old one.
+        // So is any folder when the order needs what a listing does not carry.
+        let cut_short = self.s.open.as_ref().is_some_and(|open| match &open.listing {
+            Listing::Ready(entries) => open.total > entries.len() || by.reads_files(),
+            Listing::Loading => true,
+            Listing::Failed(_) => false,
+        });
+        if let Some(dir) = self.s.open_dir().filter(|_| cut_short) {
+            self.out.push(Effect::ListDir(dir));
+        }
+        self.with_open(|open| {
+            if let Listing::Ready(entries) = &mut open.listing {
+                sort_entries(entries, by, descending);
+            }
+            if let Some(found) = open.search.as_mut().and_then(|s| s.found.as_mut()) {
+                sort_entries(found, by, descending);
+            }
+            (open.scroll, open.cursor) = (0.0, None);
+        });
+        self.save();
+    }
+
+    fn edit_tab(&mut self, msg: EditMsg) {
+        let Some(rename) = &mut self.s.tab_rename else { return };
+        match msg {
+            EditMsg::Changed(value) => rename.value = value,
+            EditMsg::Cancel => self.s.tab_rename = None,
+            EditMsg::Commit | EditMsg::Blur => {
+                let (tab, title) = (rename.tab, clean_title(&rename.value));
+                self.s.tab_rename = None;
+                let Some((folder, title)) = self.s.folder_mut(tab).zip(title) else { return };
+                if folder.title != title {
+                    // An icon nobody chose follows the name.
+                    if !folder.own_icon {
+                        folder.icon = Icon::for_folder_name(&title);
+                    }
+                    folder.title = title;
+                    self.save();
+                    self.keep();
+                }
+            }
+        }
+    }
+
+    fn edit_item(&mut self, msg: EditMsg) {
+        let dir = self.s.open_dir();
+        let Some(open) = &mut self.s.open else { return };
+        let Some(rename) = &mut open.rename else { return };
+        let on_blur = msg == EditMsg::Blur;
+        match msg {
+            EditMsg::Changed(value) => {
+                rename.value = value;
+                rename.error = false;
+            }
+            EditMsg::Cancel => open.rename = None,
+            EditMsg::Commit | EditMsg::Blur => {
+                let old = rename.name.clone();
+                match ItemName::parse(&rename.value) {
+                    // Nothing typed, or an invalid name abandoned by clicking away: no change.
+                    Err(crate::names::NameError::Empty) => open.rename = None,
+                    Err(_) if on_blur => open.rename = None,
+                    Err(_) => rename.error = true,
+                    Ok(name) if name.as_str() == old => open.rename = None,
+                    Ok(name) => {
+                        let others = open.listing.entries();
+                        let to = unique_name(name.as_str(), |n| others.iter().any(|e| e.name != old && same_name(&e.name, n)));
+                        open.rename = None;
+                        if let Some(dir) = dir {
+                            self.out.push(Effect::Fs(FsRequest::Rename { dir, from: old, to }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Menus ───────────────────────────────────────────────────────────────────
+
+    fn pick(&mut self, index: usize) {
+        let Some(item) = menu_items(self.s).into_iter().nth(index).filter(|i| i.enabled) else { return };
+        let anchor = self.s.menu.take().map(|m| m.anchor);
+        // Some choices open another menu where this one was.
+        let follow_with = |cx: &mut Self, kind: MenuKind| cx.s.menu = anchor.map(|anchor| Menu { kind, anchor, scroll: 0.0, cursor: None });
+        match item.action {
+            MenuAction::OpenTab(id) => self.open_tab(id),
+            MenuAction::RenameTab(id) => {
+                let value = self.s.folder(id).map(|f| f.title.clone()).unwrap_or_default();
+                self.quiet();
+                self.reveal_tab(id);
+                self.s.tab_rename = Some(TabRename { tab: id, value });
+            }
+            MenuAction::ShiftTab(id, by) => self.shift_tab(id, by),
+            MenuAction::UnpinTab(id) => self.unpin(id),
+            MenuAction::ForgetTab(id) => self.forget(id),
+            MenuAction::DeleteTab(id) => self.ask(Confirm::DeleteFolder(id)),
+            MenuAction::PinTab(id) => self.pin(id),
+            MenuAction::ChooseIcon(what) => follow_with(self, MenuKind::Icons(what)),
+            MenuAction::ShowAddMenu => follow_with(self, MenuKind::AddFolder),
+            MenuAction::PickFolder => self.out.push(Effect::PickFolder),
+            MenuAction::NewPanelFolder => self.new_panel_folder(),
+            MenuAction::OpenSettings(tab) => {
+                self.s.settings = None;
+                self.toggle_settings(tab);
+            }
+            MenuAction::ToggleStretch => self.flip_behavior(|b| b.stretch = !b.stretch),
+            MenuAction::ToggleNames => self.flip_behavior(|b| b.names = !b.names),
+            MenuAction::ToggleAutoHide => self.flip_behavior(|b| b.auto_hide = !b.auto_hide),
+            MenuAction::GoCrumb(depth) => self.go_to_depth(depth),
+            MenuAction::OpenItem(name) => self.activate_item(&name),
+            MenuAction::RenameItem(name) => {
+                self.with_open(|open| open.rename = Some(Rename { value: name.clone(), name, error: false }));
+            }
+            MenuAction::MoveItem(name) => {
+                if let Some(dir) = self.s.open_dir() {
+                    self.s.moving = Some(MoveOp { dir, name });
+                }
+            }
+            MenuAction::DeleteItem(name) => self.ask_delete(name),
+            MenuAction::RevealItem(name) => {
+                if let Some(dir) = self.s.open_dir() {
+                    self.out.push(Effect::Reveal(dir.join(name)));
+                }
+            }
+            MenuAction::Properties(name) => self.properties_of(&name),
+            MenuAction::ExploreTab(id) => {
+                if let Some(folder) = self.s.folder(id) {
+                    self.out.push(Effect::Open(folder.path.clone()));
+                }
+            }
+            MenuAction::SortBy(by) => self.sort_by(by, self.s.behavior.sort_desc),
+            MenuAction::SortDescending(descending) => self.sort_by(self.s.behavior.sort, descending),
+            MenuAction::SetFont(choice) => {
+                let family = choice.and_then(|index| self.s.fonts.get(index).cloned());
+                self.s.look.font_fetched = family.as_ref().is_some_and(|name| self.s.fonts_fetched.contains(name));
+                self.s.look.font = family;
+                self.save();
+            }
+            MenuAction::SetView(view) => {
+                self.s.behavior.view = view;
+                self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
+                self.save();
+            }
+            MenuAction::SetLanguage(language) => {
+                self.s.language = language;
+                self.s.rename_starter_folders();
+                self.save();
+            }
+            MenuAction::ExportSettings => self.out.push(Effect::ExportConfig),
+            MenuAction::ImportSettings => self.out.push(Effect::ImportConfig),
+            MenuAction::ResetSettings => self.ask(Confirm::Reset),
+            MenuAction::Quit => self.ask(Confirm::Quit),
+            MenuAction::Nothing => {}
+        }
+    }
+
+    // ── Icons ───────────────────────────────────────────────────────────────────
+
+    /// Gives a folder a picture of the user's own to wear instead of an icon.
+    fn wear_picture(&mut self, what: IconFor, name: String) {
+        match what {
+            IconFor::Tab(id) => {
+                if let Some(folder) = self.s.folder_mut(id) {
+                    folder.picture = Some(name);
+                }
+            }
+            IconFor::Path(path) => {
+                let choices = &mut self.s.icon_choices;
+                choices.retain(|c| !same_path(&c.path, &path));
+                choices.push(IconChoice { path, icon: Icon::Dir, picture: Some(name) });
+                let excess = choices.len().saturating_sub(MAX_ICON_CHOICES);
+                choices.drain(..excess);
+            }
+        }
+        self.save();
+        self.keep();
+    }
+
+    fn choose_icon(&mut self, index: usize) {
+        let Some(Menu { kind: MenuKind::Icons(what), .. }) = self.s.menu.take() else { return };
+        let Some(icon) = Icon::FOLDER.get(index).copied() else { return };
+        match what {
+            IconFor::Tab(id) => {
+                if let Some(folder) = self.s.folder_mut(id) {
+                    (folder.icon, folder.own_icon, folder.picture) = (icon, true, None);
+                }
+            }
+            IconFor::Path(path) => {
+                let choices = &mut self.s.icon_choices;
+                choices.retain(|c| !same_path(&c.path, &path));
+                // The plain folder is what a folder wears anyway: nothing to remember.
+                if icon != Icon::Dir {
+                    choices.push(IconChoice { path, icon, picture: None });
+                }
+                let excess = choices.len().saturating_sub(MAX_ICON_CHOICES);
+                choices.drain(..excess);
+            }
+        }
+        self.save();
+        self.keep();
+    }
+
+    /// Moves the marks of the colour picker that is open, and gives what it is picking
+    /// a colour for the colour they now stand on.
+    fn tune(&mut self, change: impl FnOnce(&mut Hsv)) {
+        let Some(Menu { kind: MenuKind::Colors { what, hsv, .. }, .. }) = &mut self.s.menu else { return };
+        change(hsv);
+        (hsv.h, hsv.s, hsv.v) = (hsv.h.clamp(0.0, 360.0), hsv.s.clamp(0.0, 1.0), hsv.v.clamp(0.0, 1.0));
+        let (what, color) = (*what, hsv.color());
+        let look = &mut self.s.look;
+        match what {
+            ColorFor::Icons => look.icon_color = IconColor::Custom(color),
+            ColorFor::Tint => look.tint_own = Some(Hex(color)),
+            ColorFor::Accent => look.accent_own = Some(Hex(color)),
+        }
+        self.save();
+    }
+
+    /// Opens the picker with its marks on `color`.
+    fn pick_from(&mut self, what: ColorFor, color: Rgba, at: Rect) {
+        self.open_menu(MenuKind::Colors { what, hsv: Hsv::of(color), typing: None }, Anchor::Under(at));
+    }
+
+    /// "Own colour" starts from the colour the icons have now and opens the picker.
+    fn choose_icon_color(&mut self, own: bool, at: Rect) {
+        if own {
+            let now = self.s.palette().icon;
+            if self.s.look.icon_color == IconColor::Auto {
+                self.s.look.icon_color = IconColor::Custom(now);
+                self.save();
+            }
+            self.pick_from(ColorFor::Icons, now, at);
+        } else {
+            self.s.look.icon_color = IconColor::Auto;
+            self.save();
+        }
+    }
+
+    // ── Questions ───────────────────────────────────────────────────────────────
+
+    fn ask(&mut self, what: Confirm) {
+        self.quiet();
+        self.s.confirm = Some(what);
+    }
+
+    fn confirmed(&mut self) {
+        match self.s.confirm.take() {
+            Some(Confirm::Reset) => {
+                let before = Box::new((self.s.look.clone(), self.s.behavior.clone()));
+                (self.s.look, self.s.behavior) = (Look::default(), Behavior::default());
+                self.s.strip_scroll = 0.0;
+                self.toast(self.s.t().toast_reset.to_owned(), Some(Undo::Settings(before)));
+                self.save();
+            }
+            Some(Confirm::Quit) => self.out.push(Effect::Quit),
+            Some(Confirm::DeleteFolder(id)) => {
+                if let Some(path) = self.s.folder(id).map(|f| f.path.clone()) {
+                    if self.s.open.as_ref().is_some_and(|open| open.tab == id) {
+                        self.close_folder();
+                    }
+                    self.s.forget_when_recycled = Some(id);
+                    self.out.push(Effect::Fs(FsRequest::Recycle { path }));
+                }
+            }
+            None => {}
+        }
+    }
+
+    // ── Settings ────────────────────────────────────────────────────────────────
+
+    fn toggle_settings(&mut self, tab: Option<SettingsTab>) {
+        self.quiet();
+        if self.s.settings.take().is_none() {
+            self.show_settings(tab.unwrap_or(self.s.last_settings_tab));
+        }
+    }
+
+    fn show_settings(&mut self, tab: SettingsTab) {
+        self.s.settings = Some(tab);
+        self.s.last_settings_tab = tab;
+        self.s.settings_scroll = 0.0;
+    }
+
+    fn flip_behavior(&mut self, change: impl FnOnce(&mut Behavior)) {
+        change(&mut self.s.behavior);
+        self.s.strip_scroll = 0.0;
+        self.save();
+        self.keep();
+    }
+
+    fn flip(&mut self, key: SwitchKey) {
+        match key {
+            SwitchKey::TaskbarAutoHide => {
+                let on = !self.s.toggles.taskbar_auto_hide;
+                self.s.toggles.taskbar_auto_hide = on;
+                self.out.push(Effect::SetTaskbarAutoHide(on));
+            }
+            SwitchKey::Autostart => {
+                let on = !self.s.toggles.autostart;
+                self.s.toggles.autostart = on;
+                self.out.push(Effect::SetAutostart(on));
+            }
+            SwitchKey::Names => self.flip_behavior(|b| b.names = !b.names),
+            SwitchKey::Wheel => self.flip_behavior(|b| b.wheel = !b.wheel),
+            SwitchKey::Arrows => self.flip_behavior(|b| b.arrows = !b.arrows),
+            SwitchKey::List => self.flip_behavior(|b| b.list = !b.list),
+            SwitchKey::AutoHide => self.flip_behavior(|b| b.auto_hide = !b.auto_hide),
+            SwitchKey::HoverOpen => self.flip_behavior(|b| b.hover_open = !b.hover_open),
+            SwitchKey::Motion => self.flip_behavior(|b| b.motion = !b.motion),
+            SwitchKey::Gear => self.flip_behavior(|b| b.gear = !b.gear),
+            SwitchKey::Counts => self.flip_behavior(|b| b.counts = !b.counts),
+            SwitchKey::Toasts => self.flip_behavior(|b| b.toasts = !b.toasts),
+            SwitchKey::ViewButton => self.flip_behavior(|b| b.view_button = !b.view_button),
+            SwitchKey::SearchButton => self.flip_behavior(|b| b.search_button = !b.search_button),
+            SwitchKey::SortButton => self.flip_behavior(|b| b.sort_button = !b.sort_button),
+            SwitchKey::NewFolderButton => self.flip_behavior(|b| b.new_folder_button = !b.new_folder_button),
+            SwitchKey::MindMonitors => {
+                self.flip_behavior(|b| b.mind_monitors = !b.mind_monitors);
+                self.leave_closed_edge();
+            }
+            SwitchKey::ConfirmDelete => self.flip_behavior(|b| b.confirm_delete = !b.confirm_delete),
+            SwitchKey::DragReorder => self.flip_behavior(|b| b.drag_reorder = !b.drag_reorder),
+            SwitchKey::Tooltips => self.flip_behavior(|b| b.tooltips = !b.tooltips),
+            SwitchKey::Shorten => self.flip_behavior(|b| b.shorten = !b.shorten),
+            SwitchKey::Thumbnails => self.flip_behavior(|b| b.thumbnails = !b.thumbnails),
+            SwitchKey::CheckUpdates => {
+                self.flip_behavior(|b| b.check_updates = !b.check_updates);
+                self.look_for_update(false);
+            }
+            SwitchKey::AutoUpdate => {
+                self.flip_behavior(|b| b.auto_update = !b.auto_update);
+                if let (true, UpdateState::Available(version)) = (self.s.behavior.auto_update, self.s.update.clone()) {
+                    self.install(version);
+                }
+            }
+        }
+    }
+
+    /// A panel on an edge that another monitor lies beyond moves to one that is free:
+    /// the top if it is, else a side. With no free edge it stays where it is.
+    fn leave_closed_edge(&mut self) {
+        let closed = self.s.closed_edges();
+        let free = Position::ALL.into_iter().find(|edge| !closed.has(*edge));
+        if let Some(edge) = free.filter(|_| closed.has(self.s.look.position)) {
+            self.s.look.position = edge;
+            self.s.strip_scroll = 0.0;
+            self.save();
+        }
+    }
+
+    fn choose(&mut self, key: SegKey, index: u8, at: Rect) {
+        let closed = self.s.closed_edges();
+        let look = &mut self.s.look;
+        match (key, index) {
+            // Each theme arrives with the glass it was designed for.
+            (SegKey::Theme, 0) => *look = Look { theme: Theme::System, ..themed(look, FROSTED) },
+            (SegKey::Theme, 1) => *look = Look { theme: Theme::Dark, ..themed(look, MATERIALS[0]) },
+            (SegKey::Material, i) => {
+                let Some(material) = MATERIALS.get(usize::from(i)) else { return };
+                *look = themed(look, *material);
+            }
+            (SegKey::Position, i) => match Position::ALL.get(usize::from(i)).filter(|edge| !closed.has(**edge)) {
+                Some(edge) => look.position = *edge,
+                None => return,
+            },
+            (SegKey::Shape, 0) => look.shape = Shape::Bar,
+            (SegKey::Shape, 1) => look.shape = Shape::Island,
+            (SegKey::IconColor, 0 | 1) => return self.choose_icon_color(index == 1, at),
+            (SegKey::FolderSize, 0 | 1) => self.s.behavior.stretch = index == 1,
+            (SegKey::Align, 0) => self.s.behavior.align = Align::Left,
+            (SegKey::Align, 1) => self.s.behavior.align = Align::Center,
+            (SegKey::Align, 2) => self.s.behavior.align = Align::Right,
+            _ => return,
+        }
+        self.s.strip_scroll = 0.0;
+        self.save();
+    }
+
+    /// One of the colours on offer was chosen; or, past the last of them, a colour of
+    /// one's own is wanted: the picker opens on the colour in use, and changes nothing
+    /// until it is touched.
+    fn swatch(&mut self, key: SwatchKey, index: u8, at: Rect) {
+        let index = usize::from(index);
+        let look = &mut self.s.look;
+        let (tint, accent) =
+            (look.tint_own.map_or(look.tint.colors().0, |own| own.0), look.accent_own.map_or(look.accent.color(), |own| own.0));
+        match key {
+            SwatchKey::Tint => match Tint::ALL.get(index) {
+                Some(tint) => (look.tint, look.tint_own) = (*tint, None),
+                None => return self.pick_from(ColorFor::Tint, tint, at),
+            },
+            SwatchKey::Accent => match Accent::ALL.get(index) {
+                Some(accent) => (look.accent, look.accent_own) = (*accent, None),
+                None => return self.pick_from(ColorFor::Accent, accent, at),
+            },
+        }
+        self.save();
+    }
+
+    fn set_range(&mut self, key: RangeKey, fraction: f32) {
+        let look = &mut self.s.look;
+        match key {
+            RangeKey::Gap => look.gap = Gap::at_fraction(fraction, 2),
+            RangeKey::BarOpacity => look.bar_opacity = BarOpacity::at_fraction(fraction, 2),
+            RangeKey::WinOpacity => look.win_opacity = WinOpacity::at_fraction(fraction, 2),
+            RangeKey::Blur => look.blur = Blur::at_fraction(fraction, 2),
+            RangeKey::Radius => look.radius = Radius::at_fraction(fraction, 2),
+            RangeKey::BarHeight => look.bar_height = BarHeight::at_fraction(fraction, 4),
+            RangeKey::RevealDelay => self.s.behavior.reveal_delay = RevealDelay::at_fraction(fraction, 2),
+            RangeKey::NameLimit => self.s.behavior.name_limit = NameLimit::at_fraction(fraction, 1),
+        }
+        self.save();
+    }
+
+    fn press(&mut self, key: ButtonKey, at: Rect) {
+        match key {
+            ButtonKey::Language => self.open_menu(MenuKind::Languages, Anchor::Under(at)),
+            ButtonKey::Font => self.open_menu(MenuKind::Fonts, Anchor::Under(at)),
+            ButtonKey::FetchFont if !self.s.font_busy => self.open_menu(MenuKind::FontLink { typing: String::new() }, Anchor::Under(at)),
+            ButtonKey::FetchFont => {}
+            ButtonKey::NewPanelFolder => self.new_panel_folder(),
+            ButtonKey::PickFolder => self.out.push(Effect::PickFolder),
+            ButtonKey::Website => self.out.push(Effect::OpenWebsite),
+            ButtonKey::Update => match self.s.update.clone() {
+                UpdateState::Available(version) => {
+                    self.s.update_by_hand = true;
+                    self.install(version);
+                }
+                _ => self.look_for_update(true),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod tests;

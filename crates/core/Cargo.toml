@@ -1,0 +1,16 @@
+[package]
+name = "loftbar-core"
+description = "Loftbar domain: state, rules and layout. Pure: no I/O, no OS calls, no unsafe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

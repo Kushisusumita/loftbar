@@ -1,0 +1,172 @@
+<p align="center">
+  <img src="crates/app/assets/loftbar.png" width="112" alt="Loftbar">
+</p>
+
+<h1 align="center">Loftbar</h1>
+
+<p align="center">
+  A folder panel for the Windows 11 desktop: your folders live at the edge of the screen, and the desktop stays clean.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Kushisusumita/loftbar/actions/workflows/ci.yml"><img src="https://github.com/Kushisusumita/loftbar/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Kushisusumita/loftbar/releases/latest"><img src="https://img.shields.io/github/v/release/Kushisusumita/loftbar?label=release" alt="Latest release"></a>
+  <a href="https://github.com/Kushisusumita/loftbar/releases"><img src="https://img.shields.io/github/downloads/Kushisusumita/loftbar/total" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/Windows-11-0078D4" alt="Windows 11">
+  <img src="https://img.shields.io/badge/Rust-1.100%2B-orange" alt="Rust 1.100+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Kushisusumita/loftbar" alt="MIT License"></a>
+</p>
+
+---
+
+Loftbar puts the folders you use on a slim glass panel at the top (or the left, or the right) of the
+screen. The panel hides itself and slides out when the pointer rests at the edge. Click a folder and a
+small window shows what is inside: open, rename, move and delete without ever opening File Explorer.
+It runs in the background: no main window, no taskbar button, nothing in Alt+Tab.
+
+## Features
+
+- **A panel that stays out of the way.** Hides by itself, comes out when the pointer rests at the screen
+  edge (for how long is yours to set, so reaching for a browser tab does not summon it), and steps aside
+  for full-screen games and presentations. Top, left or right; flush with the edge or floating. Long
+  names are cut short on the panel, and a tooltip says them in full.
+- **Every monitor.** The panel comes out on the monitor whose edge the pointer rests on, and keeps
+  off an edge that another monitor lies beyond, so the pointer crosses from screen to screen freely.
+- **Folder windows.** Nested navigation with breadcrumbs, the icons File Explorer shows for your files
+  and programs, thumbnails for pictures and videos, rename in place, move, delete into the Windows
+  Recycle Bin, and the Windows Properties window one click away.
+- **Three ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
+  themselves one can look at; or a table with the date, kind and size of every entry, whose column
+  titles order the folder.
+- **Keeps up with the disk.** A folder window shows what its directory holds now, not what it held
+  when it was opened. A panel folder whose directory was renamed or moved on its drive is followed
+  there, by whatever program it was moved. One whose directory has been deleted leaves the panel and
+  the list; one on a drive that is not connected waits for the drive.
+- **Find and sort.** Search a folder and everything below it as you type; sort the way File Explorer
+  does: by name, date modified, type, size, date created, extension, attributes or the dimensions of
+  pictures, either way round.
+- **Make it yours.** Drag folders along the panel to reorder them, drop a folder (or a file, for the
+  folder it lies in) from File Explorer onto the panel to add it, pick one of nearly two hundred icons
+  for any folder or give it a picture of your own (an image, or the icon of a program). The buttons of
+  a folder window, the counts on the panel and the notifications can each be put away.
+- **Looks like Windows.** The default theme follows the Windows accent colour, dark or light mode and
+  the transparency switch, so whatever recolours the taskbar (Wallpaper Engine included) recolours the
+  panel too. A glass theme of your own is there as well: any tint, any accent and any icon colour,
+  chosen in a colour picker or typed as HEX.
+- **Any font.** One of those installed in Windows, or one from Google Fonts: paste a link to it, and
+  it is fetched once and kept beside the settings.
+- **Eight languages.** English, Russian, Kazakh, Ukrainian, Japanese, Chinese, Korean and German; follows
+  Windows unless told otherwise.
+- **Updates itself.** Checks GitHub once a day; installs a new version by itself if you allow it.
+  Settings are never touched by an update, and can be exported to a file and imported again.
+- **Light.** One executable of about 1.3 MB, around 10 MB of memory, no per-frame work: every
+  animation runs in the system compositor on the GPU, and can be switched off.
+
+## Install
+
+Download `loftbar-setup.exe` from the [latest release](https://github.com/Kushisusumita/loftbar/releases/latest)
+and run it. It installs for your user only, asks for no administrator rights, adds Loftbar to the Start
+menu and to **Settings → Apps**, where it is also removed. On the first start the settings window opens;
+after that the panel waits at the top edge of the screen.
+
+Prefer no installer? Download `loftbar.exe` from the same page, put it in a folder of its own that you
+can write to (for example `Documents\Loftbar`) and run it. To remove such a copy, quit it and delete the
+file. In both cases your settings live in `%LOCALAPPDATA%\Loftbar` and stay until you delete them.
+
+To have Loftbar start with Windows: **Settings → Behavior → Start with Windows**.
+
+Windows SmartScreen may warn about a program it has not seen before; choose **More info → Run anyway**.
+The files are not signed with a code-signing certificate. GitHub shows the SHA-256 of every file on the
+release page, if you want to be sure of what you downloaded.
+
+> Lost the panel? Start `loftbar.exe` again: the copy that is already running opens its settings.
+
+## Updating
+
+Loftbar looks for a new release once a day (**Settings → About**). When there is one, the About tab says
+so and offers to install it. With **Update automatically** switched on, the new version installs itself
+and the panel restarts at a moment when nothing is open, which takes a fraction of a second.
+
+An update replaces `loftbar.exe` in place, whether it was installed or just copied. Your settings and
+folders live elsewhere and stay as they are.
+
+Every release is described by a manifest signed with the project's own key, whose public half is
+built into the program. A download is installed only if that signature, the version, the size and
+the SHA-256 all check out, wherever it was downloaded from.
+
+## Keyboard
+
+While a folder window, the settings or a menu has the keyboard:
+
+| Keys | What they do |
+| --- | --- |
+| Arrows, Home, End, Page Up, Page Down | Move from entry to entry in a folder window; scroll the settings |
+| A letter | Go to the next entry whose name begins with it |
+| Enter | Open the entry; take the menu item; say yes to a question |
+| Backspace, Alt+Left, Alt+Up | Up one level |
+| F2, Delete | Rename the entry, delete it |
+| Menu key, Shift+F10 | The entry's menu; arrows and Enter work in every menu |
+| Alt+Enter, Ctrl+Enter | Windows Properties of the entry; show it in File Explorer |
+| Ctrl+F, F3 | Search this folder and everything below it |
+| Ctrl+Shift+N | New folder |
+| F5 | Read the folder again |
+| Ctrl+Tab, Ctrl+Shift+Tab | The next folder on the panel, the previous one; in settings, the next and previous tab |
+| Ctrl+, | Settings |
+| Esc | Put away one thing at a time: a menu, a search, the window |
+
+## Where things are kept
+
+| What | Where |
+| --- | --- |
+| Settings | `%LOCALAPPDATA%\Loftbar\config.toml` |
+| Pictures of your own for folders | `%LOCALAPPDATA%\Loftbar\icons\` |
+| Fonts fetched from Google Fonts | `%LOCALAPPDATA%\Loftbar\fonts\` |
+| Error log | `%LOCALAPPDATA%\Loftbar\loftbar.log` |
+| New panel folders | `%USERPROFILE%\Loftbar\` |
+
+A folder on the panel is an ordinary directory on disk. Renaming it on the panel changes only its name
+on the panel. What you delete goes to the Windows Recycle Bin.
+
+Exported settings name the font by its family. Imported on another machine, a font that came from
+Google Fonts is fetched there again.
+
+Portable mode keeps everything in a folder you name and leaves the user profile alone:
+
+```powershell
+.\loftbar.exe --data-dir D:\Loftbar
+```
+
+## Build from source
+
+Rust 1.100 or newer with the `x86_64-pc-windows-msvc` target.
+
+```powershell
+cargo build --release
+```
+
+```powershell
+cargo test --workspace
+```
+
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Disclaimer
+
+Loftbar is an independent open-source project. It is not affiliated with, endorsed by or supported by
+Microsoft; Windows and File Explorer are trademarks of Microsoft Corporation and are named here only
+to say what the program works with.
+
+The program is provided "as is", without warranty of any kind, as the [MIT license](LICENSE) says in
+full: you use it at your own risk. It renames, moves and deletes files when you ask it to. What it
+deletes goes to the Windows Recycle Bin, but no software can be promised free of defects, so keep
+backups of what matters to you.
+
+Loftbar collects nothing and sends nothing about you. The only thing it does on the network is ask
+GitHub whether a newer version exists and, if you allow it, download that version; both can be
+switched off in **Settings → About**.
+
+## License
+
+[MIT](LICENSE)

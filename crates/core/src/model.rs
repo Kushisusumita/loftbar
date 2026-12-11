@@ -1,0 +1,467 @@
+//! What the panel shows: folders and the things inside them.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::config::{FolderConfig, SortBy};
+use crate::icons::Icon;
+use crate::names::split_ext;
+
+/// Identity of a panel folder for the lifetime of the process. Positions change when
+/// folders are reordered; ids do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub u32);
+
+/// What a directory is known by on its drive, whatever it is called and wherever on that
+/// drive it lies: the identity its file system gave it. A folder renamed or moved behind
+/// our back is found again by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DirId {
+    pub volume: u64,
+    pub file: u128,
+}
+
+impl DirId {
+    /// As it is written in the settings file.
+    pub fn to_text(self) -> String {
+        format!("{:016x}-{:032x}", self.volume, self.file)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let (volume, file) = text.split_once('-')?;
+        let whole = volume.len() == 16 && file.len() == 32 && text.bytes().all(|b| b == b'-' || b.is_ascii_hexdigit());
+        whole.then(|| Some(Self { volume: u64::from_str_radix(volume, 16).ok()?, file: u128::from_str_radix(file, 16).ok()? }))?
+    }
+}
+
+/// The kinds of file a picture of the user's own may be.
+pub const PICTURE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "bmp", "gif", "ico", "webp"];
+/// Files a picture can be taken out of: a program's own icon, or a shortcut's.
+pub const ICON_SOURCES: [&str; 2] = ["exe", "lnk"];
+/// The most pictures of their own a user keeps.
+pub const MAX_PICTURES: usize = 120;
+
+/// Whether `name` is what a picture is kept under: sixteen hex digits from the hash of
+/// its contents, and its kind. Only such a name is ever joined onto the pictures folder.
+pub fn is_picture_name(name: &str) -> bool {
+    let hex = |hash: &str| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    name.split_once('.').is_some_and(|(hash, kind)| hex(hash) && PICTURE_EXTS.contains(&kind))
+}
+
+/// A directory the user put on the panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: TabId,
+    pub path: PathBuf,
+    /// Display name. Renaming a folder on the panel changes this, never the directory.
+    pub title: String,
+    pub icon: Icon,
+    /// The user picked the icon. Otherwise it follows the folder's name.
+    pub own_icon: bool,
+    /// A picture of the user's own, worn instead of the icon: the name it is kept under.
+    pub picture: Option<String>,
+    /// Unpinned folders are remembered but not shown on the panel.
+    pub pinned: bool,
+    /// Number of entries, once the directory has been read.
+    pub count: Option<usize>,
+    /// The directory is not there: deleted, renamed behind our back, or on a drive that
+    /// is not connected. The folder is remembered and comes back with its directory.
+    pub missing: bool,
+    /// The directory's identity, once it has been seen.
+    pub dir_id: Option<DirId>,
+}
+
+pub const MAX_FOLDERS: usize = 64;
+pub const MAX_TITLE_CHARS: usize = 64;
+
+/// Builds the folder list from configuration, dropping what cannot be shown: relative
+/// paths, repeats of a directory already listed, and anything past the limit.
+pub fn folders_from_config(entries: &[FolderConfig]) -> Vec<Folder> {
+    let mut seen = Vec::new();
+    let mut folders = Vec::new();
+    for entry in entries {
+        let identity = entry.path.to_string_lossy().to_lowercase();
+        if !entry.path.is_absolute() || seen.contains(&identity) || folders.len() == MAX_FOLDERS {
+            continue;
+        }
+        seen.push(identity);
+        let title = clean_title(&entry.title).unwrap_or_else(|| title_from_path(&entry.path));
+        folders.push(Folder {
+            id: TabId(folders.len() as u32),
+            icon: entry.icon.unwrap_or_else(|| Icon::for_folder_name(&title)),
+            own_icon: entry.icon.is_some(),
+            picture: entry.picture.clone().filter(|name| is_picture_name(name)),
+            path: entry.path.clone(),
+            title,
+            pinned: entry.pinned,
+            count: None,
+            missing: false,
+            dir_id: entry.id.as_deref().and_then(DirId::parse),
+        });
+    }
+    folders
+}
+
+pub fn folders_to_config(folders: &[Folder]) -> Vec<FolderConfig> {
+    let entry = |f: &Folder| FolderConfig {
+        path: f.path.clone(),
+        title: f.title.clone(),
+        icon: f.own_icon.then_some(f.icon),
+        pinned: f.pinned,
+        id: f.dir_id.map(DirId::to_text),
+        picture: f.picture.clone(),
+    };
+    folders.iter().map(entry).collect()
+}
+
+/// A usable panel title, or `None` if nothing printable is left.
+pub fn clean_title(raw: &str) -> Option<String> {
+    let title: String = raw.trim().chars().filter(|c| !c.is_control()).take(MAX_TITLE_CHARS).collect();
+    (!title.is_empty()).then_some(title)
+}
+
+/// The last component of the path, or the whole path for a drive root.
+pub fn title_from_path(path: &Path) -> String {
+    let whole = path.to_string_lossy();
+    let name = path.file_name().map_or_else(|| whole.clone(), |n| n.to_string_lossy());
+    clean_title(&name).or_else(|| clean_title(&whole)).unwrap_or_else(|| "?".to_owned())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EntryKind {
+    Dir,
+    #[default]
+    File,
+}
+
+/// One thing inside a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    /// The name on disk. An entry found by a search is named by its path below the
+    /// folder that was searched, with backslashes between the parts.
+    pub name: String,
+    pub kind: EntryKind,
+    /// Size in bytes; zero for a folder.
+    pub size: u64,
+    /// Seconds since 1970.
+    pub modified: u64,
+    pub created: u64,
+    /// How many seconds the clock of this place was ahead of universal time when the
+    /// entry was last changed: what turns `modified` into the time a person would read.
+    pub zone: i32,
+    /// The attribute bits Windows keeps for it.
+    pub attributes: u32,
+    /// What Windows calls its kind, such as "Text Document"; empty when not asked.
+    pub type_name: Arc<str>,
+    /// The width and height of a picture, when they were read; otherwise zeros.
+    pub pixels: (u32, u32),
+}
+
+/// The attributes File Explorer shows, in the order it writes their letters.
+const ATTRIBUTE_LETTERS: [(u32, char); 9] =
+    [(0x1, 'R'), (0x2, 'H'), (0x4, 'S'), (0x10, 'D'), (0x20, 'A'), (0x400, 'L'), (0x800, 'C'), (0x1000, 'O'), (0x4000, 'E')];
+
+/// Attribute bits as the letters File Explorer shows for them: "RA", "D".
+pub fn attribute_letters(attributes: u32) -> String {
+    ATTRIBUTE_LETTERS.iter().filter(|(bit, _)| attributes & bit != 0).map(|(_, letter)| *letter).collect()
+}
+
+const SHORTCUT_EXTS: &[&str] = &[".lnk", ".url", ".appref-ms"];
+const LAUNCH_EXTS: &[&str] = &[".lnk", ".url", ".appref-ms", ".exe", ".bat", ".cmd", ".msi"];
+const IMAGE_EXTS: &[&str] = &[".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg", ".fig", ".ico", ".heic"];
+const AUDIO_EXTS: &[&str] = &[".mp3", ".wav", ".flac", ".ogg", ".m4a", ".m3u", ".aac"];
+const VIDEO_EXTS: &[&str] = &[".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv"];
+const CODE_EXTS: &[&str] = &[
+    ".html", ".css", ".js", ".ts", ".py", ".ps1", ".json", ".rs", ".toml", ".xml", ".yml", ".yaml", ".c", ".cpp", ".h", ".cs", ".go", ".sh",
+];
+
+impl Entry {
+    pub fn is_dir(&self) -> bool {
+        self.kind == EntryKind::Dir
+    }
+
+    /// The last part of the name: all of it, unless a search found the entry deeper down.
+    pub fn leaf(&self) -> &str {
+        self.name.rsplit('\\').next().unwrap_or(&self.name)
+    }
+
+    /// Where below the searched folder the entry lies; empty for one right inside it.
+    pub fn below(&self) -> &str {
+        self.name.rsplit_once('\\').map_or("", |(folders, _)| folders)
+    }
+
+    /// The name as shown: shortcuts lose their extension, as they do in Explorer.
+    pub fn label(&self) -> &str {
+        let leaf = self.leaf();
+        let (stem, ext) = split_ext(leaf);
+        if !self.is_dir() && is_one_of(ext, SHORTCUT_EXTS) { stem } else { leaf }
+    }
+
+    /// A picture or a video: something that can show a small picture of itself.
+    pub fn is_picture(&self) -> bool {
+        let ext = split_ext(self.leaf()).1;
+        !self.is_dir() && (is_one_of(ext, IMAGE_EXTS) || is_one_of(ext, VIDEO_EXTS))
+    }
+
+    /// `folder_icon` is the icon of the panel folder the entry lives in: things you
+    /// launch from a games or launchers folder wear that folder's glyph.
+    pub fn icon(&self, folder_icon: Icon) -> Icon {
+        if self.is_dir() {
+            return Icon::Dir;
+        }
+        let ext = split_ext(&self.name).1;
+        if is_one_of(ext, LAUNCH_EXTS) {
+            if matches!(folder_icon, Icon::Pad | Icon::Play) { folder_icon } else { Icon::Play }
+        } else if is_one_of(ext, IMAGE_EXTS) {
+            Icon::Img
+        } else if is_one_of(ext, AUDIO_EXTS) {
+            Icon::Note
+        } else if is_one_of(ext, VIDEO_EXTS) {
+            Icon::Play
+        } else if is_one_of(ext, CODE_EXTS) {
+            Icon::Code
+        } else {
+            Icon::Doc
+        }
+    }
+}
+
+fn is_one_of(ext: &str, set: &[&str]) -> bool {
+    set.iter().any(|known| known.eq_ignore_ascii_case(ext))
+}
+
+/// Orders entries the way a folder window shows them: folders first, then files, each
+/// group by `by`; equal ones by name, without regard to case. `descending` turns each
+/// group round.
+pub fn sort_entries(entries: &mut [Entry], by: SortBy, descending: bool) {
+    // A key is worked out once for each entry, not at every comparison.
+    entries.sort_by_cached_key(|e| {
+        let leaf = e.leaf();
+        let number = match by {
+            SortBy::Modified => e.modified,
+            SortBy::Created => e.created,
+            SortBy::Size => e.size,
+            // The larger picture is the one with more in it; of two as large, the wider.
+            SortBy::Dimensions => u64::from(e.pixels.0) * u64::from(e.pixels.1) * 0x1_0000 + u64::from(e.pixels.0.min(0xFFFF)),
+            SortBy::Name | SortBy::Type | SortBy::Extension | SortBy::Attributes => 0,
+        };
+        let extension = || split_ext(leaf).1.to_lowercase();
+        let words = match by {
+            // A kind that was not asked for falls back on the letters it would be told by.
+            SortBy::Type if e.type_name.is_empty() => extension(),
+            SortBy::Type => e.type_name.to_lowercase(),
+            SortBy::Extension => extension(),
+            SortBy::Attributes => attribute_letters(e.attributes),
+            _ => String::new(),
+        };
+        (!e.is_dir(), number, words, leaf.to_lowercase(), e.name.len())
+    });
+    if descending {
+        let (dirs, files) = entries.split_at_mut(entries.partition_point(Entry::is_dir));
+        dirs.reverse();
+        files.reverse();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(path: &str, title: &str) -> FolderConfig {
+        FolderConfig { path: path.into(), title: title.into(), icon: None, pinned: true, id: None, picture: None }
+    }
+
+    fn file(name: &str) -> Entry {
+        Entry { name: name.into(), kind: EntryKind::File, ..Entry::default() }
+    }
+
+    #[test]
+    fn entries_are_ordered_by_kind_by_attributes_and_by_how_large_a_picture_is() {
+        let names = |entries: &[Entry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let kind = |name: &str, kind: &str| Entry { type_name: kind.into(), ..file(name) };
+        let mut entries = vec![kind("b.txt", "Text Document"), kind("a.zip", "Archive"), kind("c.md", "Markdown Source"), file("d.bin")];
+        sort_entries(&mut entries, SortBy::Type, false);
+        assert_eq!(names(&entries), ["d.bin", "a.zip", "c.md", "b.txt"], "one without a kind is told by its letters");
+        sort_entries(&mut entries, SortBy::Extension, false);
+        assert_eq!(names(&entries), ["d.bin", "c.md", "b.txt", "a.zip"]);
+
+        let marked = |name: &str, attributes| Entry { attributes, ..file(name) };
+        let mut entries = vec![marked("read-only.txt", 0x21), marked("plain.txt", 0x20), marked("bare.txt", 0)];
+        sort_entries(&mut entries, SortBy::Attributes, false);
+        assert_eq!(names(&entries), ["bare.txt", "plain.txt", "read-only.txt"]);
+        assert_eq!((attribute_letters(0x21), attribute_letters(0x10), attribute_letters(0x23)), ("RA".into(), "D".into(), "RHA".into()));
+
+        let sized = |name: &str, pixels| Entry { pixels, ..file(name) };
+        let mut entries =
+            vec![sized("wide.png", (200, 100)), sized("tall.png", (100, 200)), sized("small.png", (16, 16)), file("notes.txt")];
+        sort_entries(&mut entries, SortBy::Dimensions, true);
+        assert_eq!(names(&entries), ["wide.png", "tall.png", "small.png", "notes.txt"]);
+    }
+
+    #[test]
+    fn relative_paths_and_repeats_are_dropped() {
+        let folders = folders_from_config(&[
+            cfg("C:\\Games", "Игры"),
+            cfg("games", "relative"),
+            cfg("c:\\games", "same directory, other case"),
+            cfg("D:\\Work", ""),
+        ]);
+        let titles: Vec<_> = folders.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, ["Игры", "Work"]);
+        assert_eq!(folders[0].icon, Icon::Pad);
+        assert_eq!(folders[1].id, TabId(1));
+    }
+
+    #[test]
+    fn an_icon_is_written_down_only_when_it_was_chosen() {
+        let chosen = FolderConfig { icon: Some(Icon::Star), ..cfg("D:\\Work", "Работа") };
+        let folders = folders_from_config(&[cfg("C:\\Games", "Игры"), chosen]);
+        assert_eq!((folders[0].icon, folders[0].own_icon), (Icon::Pad, false), "suggested by the name");
+        assert_eq!((folders[1].icon, folders[1].own_icon), (Icon::Star, true));
+        let written: Vec<_> = folders_to_config(&folders).into_iter().map(|f| f.icon).collect();
+        assert_eq!(written, [None, Some(Icon::Star)]);
+    }
+
+    #[test]
+    fn the_folder_list_is_capped() {
+        let many: Vec<_> = (0..MAX_FOLDERS + 10).map(|n| cfg(&format!("C:\\f{n}"), "")).collect();
+        assert_eq!(folders_from_config(&many).len(), MAX_FOLDERS);
+    }
+
+    #[test]
+    fn titles_are_trimmed_stripped_of_control_characters_and_capped() {
+        assert_eq!(clean_title("  Игры\u{7}\n "), Some("Игры".into()));
+        assert_eq!(clean_title(" \t "), None);
+        assert_eq!(clean_title(&"я".repeat(200)).map(|t| t.chars().count()), Some(MAX_TITLE_CHARS));
+    }
+
+    #[test]
+    fn a_drive_root_is_titled_by_its_path() {
+        assert_eq!(title_from_path(Path::new("D:\\")), "D:\\");
+        assert_eq!(title_from_path(Path::new("D:\\Музыка")), "Музыка");
+    }
+
+    #[test]
+    fn folders_survive_a_round_trip_through_configuration() {
+        let folders = folders_from_config(&[cfg("C:\\Games", "Игры"), cfg("D:\\Work", "Работа")]);
+        assert_eq!(folders_from_config(&folders_to_config(&folders)), folders);
+    }
+
+    #[test]
+    fn shortcuts_are_shown_without_their_extension() {
+        assert_eq!(file("Steam.lnk").label(), "Steam");
+        assert_eq!(file("Сайт.URL").label(), "Сайт");
+        assert_eq!(file("Отчёт.docx").label(), "Отчёт.docx");
+        assert_eq!(Entry { name: "Архив.lnk".into(), kind: EntryKind::Dir, ..Entry::default() }.label(), "Архив.lnk");
+    }
+
+    #[test]
+    fn icons_follow_the_kind_of_file() {
+        assert_eq!(file("Кот.JPG").icon(Icon::Dir), Icon::Img);
+        assert_eq!(file("Демо.wav").icon(Icon::Dir), Icon::Note);
+        assert_eq!(file("Обзор.mp4").icon(Icon::Dir), Icon::Play);
+        assert_eq!(file("bot.py").icon(Icon::Dir), Icon::Code);
+        assert_eq!(file("Договор.pdf").icon(Icon::Dir), Icon::Doc);
+        assert_eq!(file("README").icon(Icon::Dir), Icon::Doc);
+        assert_eq!(Entry { name: "Фото".into(), kind: EntryKind::Dir, ..Entry::default() }.icon(Icon::Pad), Icon::Dir);
+    }
+
+    #[test]
+    fn launchable_things_wear_the_glyph_of_a_games_or_launchers_folder() {
+        assert_eq!(file("Сапёр.lnk").icon(Icon::Pad), Icon::Pad);
+        assert_eq!(file("Steam.exe").icon(Icon::Play), Icon::Play);
+        assert_eq!(file("setup.exe").icon(Icon::Down), Icon::Play);
+    }
+
+    #[test]
+    fn entries_can_be_ordered_by_date_size_or_kind_with_folders_always_first() {
+        let item = |name: &str, kind, size, modified| Entry {
+            name: name.into(),
+            kind,
+            size,
+            modified,
+            created: 100 - modified,
+            ..Entry::default()
+        };
+        let mut entries = vec![
+            item("b.txt", EntryKind::File, 30, 3),
+            item("a.png", EntryKind::File, 10, 1),
+            item("Zed", EntryKind::Dir, 0, 2),
+            item("c.txt", EntryKind::File, 20, 2),
+        ];
+        let names = |entries: &[Entry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        sort_entries(&mut entries, SortBy::Size, false);
+        assert_eq!(names(&entries), ["Zed", "a.png", "c.txt", "b.txt"]);
+        sort_entries(&mut entries, SortBy::Size, true);
+        assert_eq!(names(&entries), ["Zed", "b.txt", "c.txt", "a.png"], "largest first, the folder still on top");
+        sort_entries(&mut entries, SortBy::Modified, true);
+        assert_eq!(names(&entries), ["Zed", "b.txt", "c.txt", "a.png"]);
+        sort_entries(&mut entries, SortBy::Created, true);
+        assert_eq!(names(&entries), ["Zed", "a.png", "c.txt", "b.txt"]);
+        sort_entries(&mut entries, SortBy::Extension, false);
+        assert_eq!(names(&entries), ["Zed", "a.png", "b.txt", "c.txt"], "by extension, then by name");
+    }
+
+    #[test]
+    fn an_entry_found_deeper_down_is_shown_by_its_own_name() {
+        let found = Entry { name: "2024\\Отпуск\\Море.JPG".into(), ..Entry::default() };
+        assert_eq!((found.leaf(), found.label(), found.icon(Icon::Dir)), ("Море.JPG", "Море.JPG", Icon::Img));
+        assert_eq!((found.below(), Entry { name: "a.txt".into(), ..Entry::default() }.below()), ("2024\\Отпуск", ""));
+        assert!(found.is_picture());
+        assert!(!Entry { name: "notes.txt".into(), ..Entry::default() }.is_picture());
+        assert!(!Entry { name: "Фото.png".into(), kind: EntryKind::Dir, ..Entry::default() }.is_picture(), "a folder is not a picture");
+    }
+
+    #[test]
+    fn a_directorys_identity_is_written_down_and_read_back_and_nothing_else_is_taken_for_one() {
+        let id = DirId { volume: 0x1234_5678_9abc_def0, file: 0x0003_0000_0000_5a1f };
+        assert_eq!(id.to_text(), "123456789abcdef0-00000000000000000003000000005a1f");
+        assert_eq!(DirId::parse(&id.to_text()), Some(id));
+        for odd in [
+            "",
+            "123-456",
+            "123456789abcdef0",
+            "123456789abcdef0-0000000000000000000300000000zzzz",
+            "+23456789abcdef0-00000000000000000003000000005a1f",
+        ] {
+            assert_eq!(DirId::parse(odd), None, "{odd:?}");
+        }
+        let kept = folders_from_config(&[FolderConfig { id: Some(id.to_text()), ..cfg("D:\\Work", "Работа") }]);
+        assert_eq!(kept[0].dir_id, Some(id));
+        assert_eq!(folders_to_config(&kept)[0].id, Some(id.to_text()));
+    }
+
+    #[test]
+    fn only_a_name_made_from_a_hash_and_a_kind_of_picture_is_a_pictures_name() {
+        assert!(is_picture_name("0123456789abcdef.png") && is_picture_name("ffffffffffffffff.webp"));
+        for odd in [
+            "",
+            "cat.png",
+            "0123456789abcdef",
+            "0123456789ABCDEF.png",
+            "0123456789abcdef.exe",
+            "..\\0123456789abcdef.png",
+            "0123456789abcdef.png.png",
+        ] {
+            assert!(!is_picture_name(odd), "{odd:?}");
+        }
+        let worn = FolderConfig { picture: Some("0123456789abcdef.png".into()), ..cfg("D:\\Work", "Работа") };
+        let odd = FolderConfig { picture: Some("..\\secret.png".into()), ..cfg("D:\\Play", "Игры") };
+        let kept = folders_from_config(&[worn, odd]);
+        assert_eq!((kept[0].picture.as_deref(), kept[1].picture.as_deref()), (Some("0123456789abcdef.png"), None));
+        assert_eq!(folders_to_config(&kept)[0].picture.as_deref(), Some("0123456789abcdef.png"));
+    }
+
+    #[test]
+    fn folders_sort_before_files_and_case_is_ignored() {
+        let mut entries = vec![
+            file("яблоко.txt"),
+            Entry { name: "Яма".into(), kind: EntryKind::Dir, ..Entry::default() },
+            file("Арбуз.txt"),
+            Entry { name: "архив".into(), kind: EntryKind::Dir, ..Entry::default() },
+        ];
+        sort_entries(&mut entries, SortBy::Name, false);
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["архив", "Яма", "Арбуз.txt", "яблоко.txt"]);
+    }
+}

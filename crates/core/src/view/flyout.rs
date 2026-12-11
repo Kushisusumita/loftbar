@@ -1,0 +1,1062 @@
+//! The folder window: what is inside the open panel folder.
+
+use crate::color::Rgba;
+use crate::config::{Behavior, Position, SortBy, ViewMode};
+use crate::geom::{Rect, Size};
+use crate::i18n::{Strings, fill};
+use crate::icons::Icon;
+use crate::menu::{Crumb, crumbs};
+use crate::model::{Entry, Folder};
+use crate::names::split_ext;
+use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
+use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
+use crate::state::{AppState, Listing, OpenFolder, Surface};
+use crate::target::Target;
+use crate::update::{MoveBlock, move_block};
+use crate::view::{Frame, PANEL_GAP, Pill, SCREEN_MARGIN, panel, scroll_bar, text_button};
+
+const PAD: f32 = 14.0;
+const HEADER: f32 = 36.0;
+const HEADER_GAP: f32 = 8.0;
+const MIN_COLUMN: f32 = 92.0;
+const TILE_GAP: f32 = 4.0;
+const TILE_H: f32 = 74.0;
+/// What a search found says, on a line more, where it lies.
+const FOUND_TILE_H: f32 = 90.0;
+const GRID_MAX_H: f32 = 386.0;
+const MIN_WIDTH: f32 = 412.0;
+const WIDE_MIN_WIDTH: f32 = 604.0;
+/// Past this many entries the window opens wide.
+const WIDE_FROM: usize = 12;
+const MOVE_BAR: f32 = 48.0;
+const NOTE_H: f32 = 82.0;
+/// The line at the bottom that says how much there is, as File Explorer's does.
+const STATUS_H: f32 = 18.0;
+const STATUS_GAP: f32 = 6.0;
+const BOTTOM_PAD: f32 = 10.0;
+const DIALOG_W: f32 = 330.0;
+/// Side of the box an icon from File Explorer is drawn in.
+const FILE_ICON: f32 = 32.0;
+/// Side of the box a picture of a picture is drawn in.
+const THUMBNAIL: f32 = 40.0;
+/// In the view with large tiles: the tile, and the picture a picture shows of itself.
+const LARGE_TILE_H: f32 = 134.0;
+const LARGE_PICTURE: f32 = 100.0;
+/// In a table: a line, the titles over the lines, and the least the window is wide.
+const LINE_H: f32 = 28.0;
+const TITLES_H: f32 = 28.0;
+const DETAILS_WIDTH: f32 = 660.0;
+/// The path ends this far before the buttons of the header.
+const CRUMB_END: f32 = 8.0;
+/// Of the name of the folder one is in, this much is kept in view whatever the path.
+const CURRENT_MIN: f32 = 96.0;
+/// How far below the top of its tile a picture begins.
+const PICTURE_TOP: f32 = 4.0;
+const CRUMB: TextStyle = TextStyle::new(14.0, Weight::Regular);
+/// The folder a found entry lies in, under its name.
+const PLACE: TextStyle = TextStyle::new(11.0, Weight::Regular);
+const CRUMB_CURRENT: TextStyle = TextStyle::new(14.0, Weight::Semibold);
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlyoutLayout {
+    /// The window on screen.
+    pub rect: Rect,
+    pub columns: usize,
+    pub column_w: f32,
+    /// Viewport of the grid inside the window.
+    pub grid: Rect,
+    pub scroll: ScrollInfo,
+    /// From the top of one row of tiles to the top of the next.
+    pub pitch: f32,
+    dialog: Option<Rect>,
+}
+
+impl FlyoutLayout {
+    /// The tile of the entry at `index`, in the window, at the given scroll.
+    pub fn tile(&self, index: usize, scroll: f32) -> Rect {
+        let (row, column) = (index / self.columns.max(1), index % self.columns.max(1));
+        let x = self.grid.x + column as f32 * (self.column_w + TILE_GAP);
+        Rect::new(x, self.grid.y + row as f32 * self.pitch - scroll, self.column_w, self.pitch - TILE_GAP)
+    }
+
+    /// The scroll nearest to `scroll` at which the entry at `index` is wholly in view.
+    pub fn scroll_showing(&self, index: usize, scroll: f32) -> f32 {
+        let top = (index / self.columns.max(1)) as f32 * self.pitch;
+        let bottom = top + self.pitch - TILE_GAP;
+        let wanted = if top < scroll { top } else { scroll.max(bottom - self.grid.h) };
+        wanted.clamp(0.0, self.scroll.max)
+    }
+}
+
+fn rows_of(count: usize, columns: usize) -> usize {
+    count.div_ceil(columns.max(1))
+}
+
+/// How the entries are laid out, which goes by the view chosen: the sizes of a tile
+/// and of what is drawn in it, or lines of a table.
+#[derive(Clone, Copy, Debug)]
+struct Tiling {
+    /// The least width of a column of tiles.
+    min_column: f32,
+    height: f32,
+    /// A file's icon, a folder's drawn icon, and the picture a picture shows of itself.
+    icon: f32,
+    glyph: f32,
+    picture: f32,
+    /// The most the entries may take of the window's height.
+    max_h: f32,
+    /// One entry to a line, as wide as the window.
+    lines: bool,
+}
+
+fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
+    // What a search found says under its name where it lies.
+    let found = if open.searched() { FOUND_TILE_H - TILE_H } else { 0.0 };
+    match s.behavior.view {
+        ViewMode::Icons => Tiling {
+            min_column: MIN_COLUMN,
+            height: TILE_H + found,
+            icon: FILE_ICON,
+            glyph: 28.0,
+            picture: THUMBNAIL,
+            max_h: GRID_MAX_H,
+            lines: false,
+        },
+        ViewMode::Large => Tiling {
+            min_column: 132.0,
+            height: LARGE_TILE_H + found,
+            icon: 64.0,
+            glyph: 52.0,
+            picture: LARGE_PICTURE,
+            max_h: 412.0,
+            lines: false,
+        },
+        ViewMode::Details => {
+            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true }
+        }
+    }
+}
+
+/// Where the columns of the table lie in a line that starts at `x` and is `w` wide: the
+/// name takes what the others leave.
+struct Columns {
+    name: Rect,
+    modified: Rect,
+    kind: Rect,
+    size: Rect,
+}
+
+fn columns(x: f32, y: f32, w: f32, h: f32) -> Columns {
+    // The line ends with room for the button that opens an entry's menu.
+    let end = x + w - 30.0;
+    let size = Rect::new(end - 78.0, y, 78.0, h);
+    let kind = Rect::new(size.x - 8.0 - 150.0, y, 150.0, h);
+    let modified = Rect::new(kind.x - 8.0 - 124.0, y, 124.0, h);
+    let name = Rect::new(x + 36.0, y, (modified.x - 10.0 - x - 36.0).max(40.0), h);
+    Columns { name, modified, kind, size }
+}
+
+fn grid_height(count: usize, columns: usize, tile: f32) -> f32 {
+    let rows = rows_of(count, columns) as f32;
+    (rows * tile + (rows - 1.0).max(0.0) * TILE_GAP).max(0.0)
+}
+
+fn ask_text(entry: Option<&Entry>, t: &Strings) -> &'static str {
+    match entry {
+        Some(e) if e.is_dir() => t.delete_folder_text,
+        _ => t.delete_file_text,
+    }
+}
+
+fn dialog_size(b: &dyn TextMeasure, width: f32, text: &str) -> Size {
+    let w = DIALOG_W.min(width - 32.0);
+    let para = b.measure(text, BODY, Some(w - 36.0)).h.ceil();
+    Size::new(w, 18.0 + 22.0 + 10.0 + para + 10.0 + 36.0 + 10.0 + 36.0 + 18.0)
+}
+
+pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
+    let open = s.open.as_ref()?;
+    let pl = panel::layout(s, measure);
+    let tab = pl.tab_rect(open.tab, pl.clamped_scroll(s.strip_scroll))?.shifted(pl.window.x, pl.window.y);
+    // While the directory is being read, room is kept for what is expected in it.
+    let loading = matches!(open.listing, Listing::Loading) && !open.searched();
+    let searching = open.search.as_ref().filter(|search| open.searched() && search.found.is_none());
+    let count = match searching {
+        Some(search) => search.keep,
+        None if loading => open.expected,
+        None => open.shown().len(),
+    };
+
+    let kind = tiling(s, open);
+    // Large tiles and a table need room whatever the folder holds.
+    let min_w = match s.behavior.view {
+        ViewMode::Icons if count <= WIDE_FROM => MIN_WIDTH,
+        ViewMode::Icons | ViewMode::Large => WIDE_MIN_WIDTH,
+        ViewMode::Details => DETAILS_WIDTH,
+    };
+    let vertical = pl.vertical;
+    let width = if vertical { min_w } else { tab.w.max(min_w) }.min(s.screen.w - 2.0 * SCREEN_MARGIN);
+    let inner = width - 2.0 * PAD;
+    let columns = if kind.lines { 1 } else { (((inner + TILE_GAP) / (kind.min_column + TILE_GAP)).floor() as usize).max(1) };
+    let column_w = (inner - TILE_GAP * (columns as f32 - 1.0)) / columns as f32;
+
+    let (x, y) = match s.look.position {
+        Position::Top => {
+            // Under the tab; hugging its right edge instead when there is more room on that side.
+            let (right_room, left_room) = (s.screen.w - tab.x, tab.right());
+            let x = if right_room < 620.0 && left_room > right_room { tab.right() - width } else { tab.x };
+            (x, pl.window.bottom() + PANEL_GAP)
+        }
+        Position::Left => (pl.window.right() + PANEL_GAP, pl.window.y + pl.bar.y),
+        Position::Right => (pl.window.x - PANEL_GAP - width, pl.window.y + pl.bar.y),
+    };
+    let x = x.clamp(SCREEN_MARGIN, (s.screen.w - SCREEN_MARGIN - width).max(SCREEN_MARGIN));
+
+    let content = grid_height(count, columns, kind.height);
+    // A table has the titles of its columns over it.
+    let body_top = PAD + HEADER + HEADER_GAP + if kind.lines && count > 0 { TITLES_H } else { 0.0 };
+    let tail = if s.moving.is_some() { 10.0 + MOVE_BAR } else { 0.0 } + STATUS_GAP + STATUS_H + BOTTOM_PAD;
+    let room = (s.screen.h - SCREEN_MARGIN - y - body_top - tail).max(TILE_H);
+    let viewport = if count == 0 { NOTE_H } else { content.min(kind.max_h).min(room) };
+    let mut height = body_top + viewport + tail;
+
+    let asking = open.ask.as_ref().map(|ask| {
+        let entry = open.listing.entries().iter().find(|e| e.name == ask.name);
+        dialog_size(measure, width, ask_text(entry, s.t()))
+    });
+    if let Some(size) = asking {
+        height = height.max(size.h + 32.0);
+    }
+    let dialog = asking.map(|size| Rect::new(((width - size.w) / 2.0).round(), ((height - size.h) / 2.0).round(), size.w, size.h));
+
+    Some(FlyoutLayout {
+        rect: Rect::new(x, y, width, height),
+        columns,
+        column_w,
+        grid: Rect::new(PAD, body_top, inner, viewport),
+        scroll: ScrollInfo { max: (content - viewport).max(0.0), page: viewport },
+        pitch: kind.height + TILE_GAP,
+        dialog,
+    })
+}
+
+pub fn scroll_info(s: &AppState, measure: &dyn TextMeasure) -> ScrollInfo {
+    layout(s, measure).map(|l| l.scroll).unwrap_or_default()
+}
+
+pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
+    let open = s.open.as_ref()?;
+    let folder = s.folder(open.tab)?;
+    let l = layout(s, measure)?;
+    let pal = s.palette();
+    let (w, h) = (l.rect.w, l.rect.h);
+    let mut b = Builder::new(Size::new(w, h), &pal, measure);
+    b.set_scroll(l.scroll);
+    b.set_enter(Enter::Drop);
+    // Under another folder it is another window, as far as the eye is concerned.
+    b.set_turn(open.tab.0 + 1);
+
+    // The ground is the same from one directory to the next, so that it can grow and
+    // shrink to the new size instead of jumping to it.
+    let whole = Rect::new(0.0, 0.0, w, h);
+    let glass = Paint::Glass { tint: pal.tint.alpha(pal.win_alpha), blur: pal.blur, radius: pal.radius, light: pal.light };
+    b.part(&Target::Flyout, whole, glass).glide = true;
+    b.part(&Target::Flyout, whole, Paint::Stroke { color: Rgba::WHITE.alpha(0.06), radius: pal.radius, width: 1.0 }).glide = true;
+    let sheen = Rect::new(pal.radius, 0.0, (w - 2.0 * pal.radius).max(0.0), 1.0);
+    b.part(&Target::Flyout, sheen, Paint::Fill { color: Rgba::WHITE.alpha(0.16), radius: 0.0 }).glide = true;
+    b.hit(Target::Flyout, whole, None);
+    b.set_generation(open.generation);
+
+    let t = s.t();
+    header(&mut b, open, folder, w, &s.behavior);
+    let kind = tiling(s, open);
+    if kind.lines && l.grid.y > PAD + HEADER + HEADER_GAP {
+        titles(&mut b, s, &l);
+    }
+    match (&open.search, &open.listing) {
+        (Some(search), _) if open.searched() && search.found.is_none() => note(&mut b, &l, t.searching),
+        (Some(_), _) if open.searched() && open.shown().is_empty() => note(&mut b, &l, t.found_none),
+        (Some(_), _) if open.searched() => grid(&mut b, s, open, folder, &l),
+        (_, Listing::Ready(entries)) if entries.is_empty() => note(&mut b, &l, t.folder_empty),
+        (_, Listing::Failed(failure)) => note(&mut b, &l, &failure.text(t)),
+        (_, Listing::Loading) => skeleton(&mut b, open, &l, kind),
+        (_, Listing::Ready(_)) => grid(&mut b, s, open, folder, &l),
+    }
+    status(&mut b, s, open, &l);
+    if s.moving.is_some() {
+        move_bar(&mut b, s, &l);
+    }
+    if let Some(rect) = l.dialog {
+        ask_dialog(&mut b, t, open, whole, rect);
+    }
+    Some(Frame { rect: l.rect, scene: b.finish() })
+}
+
+fn icon_button(b: &mut Builder, target: Target, rect: Rect, icon: Icon, stroke: f32) {
+    let (fg, radius) = (b.pal.fg, b.pal.control_radius);
+    b.button(&target, rect, radius, false, None);
+    b.lifting_icon(&target, rect.inset((rect.w - 18.0) / 2.0, (rect.h - 18.0) / 2.0), icon, fg, stroke);
+}
+
+fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wanted: &Behavior) {
+    let pal = b.pal;
+    let row = Rect::new(PAD, PAD, width - 2.0 * PAD, HEADER);
+    let mut left = row.x;
+    let mut right = row.right();
+    // The buttons the user has not put away, from the right edge inwards.
+    let buttons = [
+        (wanted.new_folder_button, Target::NewFolder, Icon::NewDir, 1.6),
+        (wanted.sort_button, Target::SortButton, Icon::Sort, 1.7),
+        (wanted.view_button, Target::ViewButton, Icon::Grid, 1.6),
+    ];
+    for (_, target, icon, stroke) in buttons.into_iter().filter(|button| button.0) {
+        icon_button(b, target, Rect::new(right - 36.0, row.y, 36.0, 36.0), icon, stroke);
+        right -= 38.0;
+    }
+
+    if let Some(search) = &open.search {
+        // Searching: the words looked for stand where the path stood.
+        let glass = Rect::new(left, row.y, 36.0, 36.0);
+        b.part(&Target::SearchButton, glass.inset(9.0, 9.0), Paint::Icon { icon: Icon::Search, color: pal.accent, stroke: 1.8 });
+        let clear = Rect::new(right - 32.0, row.y + 2.0, 32.0, 32.0);
+        icon_button(b, Target::SearchClear, clear, Icon::Close, 1.8);
+        let field = Rect::new(glass.right() + 2.0, row.y + 4.0, (clear.x - 6.0 - glass.right() - 2.0).max(60.0), 28.0);
+        if search.typing && open.rename.is_none() {
+            let slot = EditSlot {
+                rect: field,
+                text: search.query.clone(),
+                style: BODY,
+                centered: false,
+                fg: pal.fg,
+                bg: pal.field(),
+                border: pal.accent_fill,
+                select: pal.accent_fill,
+                on_select: pal.on_accent,
+            };
+            b.set_edit(slot);
+        } else {
+            b.button(&Target::SearchButton, field, pal.control_radius, false, None);
+            b.label(&Target::SearchButton, field.inset(8.0, 0.0), &search.query, BODY, pal.fg, HAlign::Start);
+        }
+        return;
+    }
+    if wanted.search_button {
+        icon_button(b, Target::SearchButton, Rect::new(right - 36.0, row.y, 36.0, 36.0), Icon::Search, 1.7);
+        right -= 38.0;
+    }
+    right -= 2.0;
+    if !open.rel.is_empty() {
+        icon_button(b, Target::Back, Rect::new(left, row.y, 36.0, 36.0), Icon::Left, 1.8);
+        left += 40.0;
+    }
+
+    let (shown, _) = crumbs(&folder.title, &open.rel);
+    // The path keeps clear of the buttons, and the folder one is in is never squeezed
+    // out by the ones above it: those give way first, down to a few letters each.
+    let right = right - CRUMB_END;
+    let wide = |b: &Builder, crumb: &Crumb, cap: f32| match crumb {
+        Crumb::Dots => 32.0,
+        Crumb::Level { title, current: false, .. } => b.width(title, CRUMB).min(cap) + 12.0,
+        Crumb::Level { title, current: true, .. } => b.width(title, CRUMB_CURRENT).min(CURRENT_MIN) + 12.0,
+    };
+    let chevrons = 16.0 * shown.len().saturating_sub(1) as f32;
+    let fits = |b: &Builder, cap: f32| chevrons + shown.iter().map(|crumb| wide(b, crumb, cap)).sum::<f32>() <= right - left;
+    let cap = (0..=14).map(|step| 110.0 - 6.0 * step as f32).find(|cap| fits(b, *cap)).unwrap_or(26.0);
+    for (index, crumb) in shown.iter().enumerate() {
+        if index > 0 {
+            let chevron = Rect::new(left, row.y + 11.0, 14.0, 14.0);
+            b.deco(chevron, Paint::Icon { icon: Icon::Right, color: pal.fg2, stroke: 1.8 });
+            left += 16.0;
+        }
+        let room = (right - left).max(0.0);
+        match crumb {
+            Crumb::Dots => {
+                let rect = Rect::new(left, row.y + 5.0, 30.0, 26.0);
+                b.button(&Target::CrumbDots, rect, pal.control_radius, false, None);
+                b.label(&Target::CrumbDots, rect, "…", BODY_STRONG, pal.fg2, HAlign::Center);
+                left += 32.0;
+            }
+            Crumb::Level { title, depth, current: false } => {
+                let text_w = b.width(title, CRUMB).min(cap).min((room - 10.0).max(0.0));
+                let rect = Rect::new(left, row.y + 5.0, text_w + 10.0, 26.0);
+                let target = Target::Crumb(*depth);
+                b.button(&target, rect, pal.control_radius, false, None);
+                b.label(&target, rect.inset(5.0, 0.0), title, CRUMB, pal.fg2, HAlign::Start);
+                left += rect.w + 2.0;
+            }
+            Crumb::Level { title, current: true, .. } => {
+                let text_w = b.width(title, CRUMB_CURRENT).min((room - 10.0).max(0.0));
+                let rect = Rect::new(left + 5.0, row.y, text_w, row.h);
+                b.label(&Target::Flyout, rect, title, CRUMB_CURRENT, pal.fg, HAlign::Start);
+                left += text_w + 12.0;
+            }
+        }
+    }
+}
+
+/// The line under the grid: how many entries there are, as File Explorer says it in the
+/// same place. It gives way to the reason a rename was refused.
+fn status(b: &mut Builder, s: &AppState, open: &OpenFolder, l: &FlyoutLayout) {
+    let pal = b.pal;
+    let refused = open.rename.as_ref().is_some_and(|r| r.error);
+    let found = open.search.as_ref().filter(|_| open.searched()).and_then(|search| search.found.as_ref());
+    let (text, color) = match (&open.listing, refused, found) {
+        (_, true, _) => (format!("{} \\ / : * ? \" < > |", s.t().bad_name), pal.danger),
+        (_, _, Some(found)) => (s.lang().objects(found.len()), pal.fg2),
+        (Listing::Ready(_), _, _) if !open.searched() => (s.lang().objects(open.total), pal.fg2),
+        _ => return,
+    };
+    let line = Rect::new(l.grid.x + 6.0, l.rect.h - BOTTOM_PAD - STATUS_H, l.grid.w - 12.0, STATUS_H);
+    b.deco(line, Paint::Text { text, style: SMALL, color, align: HAlign::Start, wrap: false });
+}
+
+/// The titles of the columns of a table. Each orders the folder by what it names; the one
+/// it is ordered by says which way.
+fn titles(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
+    let (pal, t) = (b.pal, s.t());
+    let at = columns(l.grid.x, l.grid.y - TITLES_H, l.grid.w, TITLES_H - 4.0);
+    let cells = [
+        (SortBy::Name, t.sort_name, at.name, HAlign::Start),
+        (SortBy::Modified, t.sort_modified, at.modified, HAlign::Start),
+        (SortBy::Type, t.sort_kind, at.kind, HAlign::Start),
+        (SortBy::Size, t.sort_size, at.size, HAlign::End),
+    ];
+    for (by, label, cell, align) in cells {
+        let target = Target::Column(by);
+        let chosen = s.behavior.sort == by;
+        b.button(&target, cell.inset(-6.0, 0.0), pal.control_radius, false, None);
+        b.label(&target, cell, label, SMALL, if chosen { pal.fg } else { pal.fg2 }, align);
+        if chosen {
+            let arrow = if s.behavior.sort_desc { Icon::DownArrow } else { Icon::Up };
+            let width = b.width(label, SMALL);
+            let x = if align == HAlign::End { cell.right() - width - 16.0 } else { cell.x + width + 4.0 };
+            b.part(
+                &target,
+                Rect::new(x, cell.y + (cell.h - 12.0) / 2.0, 12.0, 12.0),
+                Paint::Icon { icon: arrow, color: pal.accent, stroke: 2.0 },
+            );
+        }
+    }
+}
+
+/// Stand-ins for the entries of a directory that is still being read. They come in
+/// late, so a directory that is read at once never shows them.
+fn skeleton(b: &mut Builder, open: &OpenFolder, l: &FlyoutLayout, kind: Tiling) {
+    let pal = b.pal;
+    let clip = b.clip(l.grid);
+    let shown = (((l.grid.h + TILE_GAP) / l.pitch).ceil() as usize * l.columns).min(open.expected);
+    for index in 0..shown {
+        let rect = l.tile(index, 0.0);
+        let key = Target::Deco(30_000 + index as u16);
+        b.begin_group(&key, rect, Some(clip)).enter = Some(Enter::Rise { delay_ms: 160 });
+        let (glyph, name) = if kind.lines {
+            let at = columns(rect.x, rect.y, rect.w, rect.h);
+            (
+                Rect::new(rect.x + 8.0, rect.y + (rect.h - kind.icon) / 2.0, kind.icon, kind.icon),
+                Rect::new(at.name.x, rect.y + (rect.h - 10.0) / 2.0, 120.0, 10.0),
+            )
+        } else {
+            let top = PICTURE_TOP + ((kind.picture - kind.icon) / 2.0).round();
+            let glyph = Rect::new(rect.x + ((rect.w - kind.icon) / 2.0).round(), rect.y + top, kind.icon, kind.icon);
+            (glyph, Rect::new(rect.x + ((rect.w - 56.0) / 2.0).round(), rect.y + PICTURE_TOP + kind.picture + 8.0, 56.0, 10.0))
+        };
+        b.part(&key, glyph, Paint::Fill { color: pal.well, radius: 6.0 }).pulse = true;
+        b.part(&key, name, Paint::Fill { color: pal.well, radius: 5.0 }).pulse = true;
+        b.end_group();
+    }
+}
+
+fn note(b: &mut Builder, l: &FlyoutLayout, text: &str) {
+    let fg2 = b.pal.fg2;
+    let rect = Rect::new(l.grid.x, l.grid.y, l.grid.w, l.grid.h);
+    let size = b.measure.measure(text, BODY, Some(rect.w - 16.0));
+    let at = Rect::new(rect.x + 8.0, rect.y + ((rect.h - size.h) / 2.0).round(), rect.w - 16.0, size.h.ceil());
+    b.deco(at, Paint::Text { text: text.to_owned(), style: BODY, color: fg2, align: HAlign::Center, wrap: true });
+}
+
+fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &FlyoutLayout) {
+    let pal = b.pal;
+    let entries = open.shown();
+    let scroll = open.scroll.clamp(0.0, l.scroll.max);
+    let clip = b.clip(l.grid);
+    let dir = s.open_dir().unwrap_or_default();
+    let carried = s.moving.as_ref();
+
+    let kind = tiling(s, open);
+    let pitch = l.pitch;
+    let first_row = (scroll / pitch).floor() as usize;
+    let last_row = ((scroll + l.grid.h) / pitch).ceil() as usize;
+    let visible = (first_row * l.columns)..(last_row * l.columns).min(entries.len());
+    for (index, entry) in entries.iter().enumerate().skip(visible.start).take(visible.len()) {
+        let rect = l.tile(index, scroll);
+        let target = Target::Item(entry.name.clone());
+        let group = b.begin_group(&target, rect, Some(clip));
+        // A directory just opened comes in one tile after another. What is scrolled into
+        // view is simply there: it must keep up with the scroll bar.
+        group.enter = (scroll < 1.0).then(|| Enter::Rise { delay_ms: (index - visible.start).min(10) as u16 * 14 });
+        group.fx = if open.dying.as_deref() == Some(&entry.name) {
+            Some(Fx::Die)
+        } else if open.rename.as_ref().is_some_and(|r| r.name == entry.name && r.error) {
+            Some(Fx::Shake)
+        } else if open.flash.as_deref() == Some(&entry.name) {
+            Some(Fx::Flash)
+        } else {
+            None
+        };
+
+        let icon = s.icon_of(&dir, entry, folder.icon);
+        let icon_color = if entry.is_dir() { pal.icon } else { pal.fg3 };
+        // Files wear what File Explorer shows for them; folders keep the panel's own icons.
+        let native = !entry.is_dir();
+        // A picture or a video shows a picture of itself, larger than an icon. A line of
+        // a table has no room for one.
+        let thumb = s.behavior.thumbnails && entry.is_picture() && !kind.lines;
+        // A folder the user gave a picture of their own wears that.
+        let worn = s.picture_of(&dir, entry);
+        let side = if thumb {
+            kind.picture
+        } else if native || worn.is_some() {
+            kind.icon
+        } else {
+            kind.glyph
+        };
+        let picture = if let Some(path) = worn {
+            Paint::FileIcon { path, fallback: icon, color: icon_color, thumb: true }
+        } else if native {
+            Paint::FileIcon { path: dir.join(&entry.name), fallback: icon, color: icon_color, thumb }
+        } else {
+            Paint::Icon { icon, color: icon_color, stroke: 1.5 }
+        };
+        // Where the picture, the name and the field that renames it go: in a tile one
+        // under the other, in a line of a table side by side.
+        let cells = kind.lines.then(|| columns(rect.x, rect.y, rect.w, rect.h));
+        let (glyph, caption, field, align) = match &cells {
+            Some(at) => {
+                let glyph = Rect::new(rect.x + 8.0, rect.y + ((rect.h - side) / 2.0).round(), side, side);
+                (glyph, at.name, Rect::new(at.name.x - 6.0, rect.y + 2.0, at.name.w + 6.0, rect.h - 4.0), HAlign::Start)
+            }
+            None => {
+                // The picture is kept clear of the tile's top edge, so that an upright
+                // one does not reach out of the tile; an icon stands in the middle of
+                // the room a picture would take.
+                let top = PICTURE_TOP + ((kind.picture - side) / 2.0).round();
+                let glyph = Rect::new(rect.x + ((rect.w - side) / 2.0).round(), rect.y + top, side, side);
+                let under = rect.y + PICTURE_TOP + kind.picture + 4.0;
+                (
+                    glyph,
+                    Rect::new(rect.x + 4.0, under, rect.w - 8.0, 18.0),
+                    Rect::new(rect.x + 2.0, under - 3.0, rect.w - 4.0, 24.0),
+                    HAlign::Center,
+                )
+            }
+        };
+
+        if let Some(rename) = open.rename.as_ref().filter(|r| r.name == entry.name) {
+            b.part(&target, rect, Paint::Fill { color: pal.well, radius: 6.0 });
+            b.part(&target, glyph, picture);
+            let border = if rename.error { pal.danger } else { pal.accent_fill };
+            b.set_edit(EditSlot {
+                rect: field,
+                text: rename.value.clone(),
+                style: SMALL,
+                centered: !kind.lines,
+                fg: pal.fg,
+                bg: pal.field(),
+                border,
+                select: pal.accent_fill,
+                on_select: pal.on_accent,
+            });
+            b.end_group();
+            continue;
+        }
+
+        // While something is being moved, only folders other than itself can be entered.
+        let itself = carried.is_some_and(|m| m.name == entry.name && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+        let enabled = carried.is_none() || (entry.is_dir() && !itself);
+        let fade = if enabled { 1.0 } else { 0.4 };
+        if enabled {
+            // The entry the keyboard is on is marked the way the open folder is on the panel.
+            b.button(&target, rect, pal.tile_radius, open.cursor == Some(index), Some(clip));
+            b.part(&target, glyph, picture).hover = Some((target.clone(), HoverKind::Lift));
+        } else {
+            b.part(&target, glyph, picture).opacity = fade;
+        }
+        // In a table what a search found is named with the folders it lies in.
+        let name = if kind.lines && !entry.below().is_empty() {
+            format!("{}\\{}", entry.below(), entry.label())
+        } else {
+            entry.label().to_owned()
+        };
+        b.part(&target, caption, Paint::Text { text: name, style: SMALL, color: pal.fg, align, wrap: false }).opacity = fade;
+        if let Some(at) = &cells {
+            let kind_name = if entry.type_name.is_empty() {
+                split_ext(entry.leaf()).1.trim_start_matches('.').to_uppercase()
+            } else {
+                entry.type_name.to_string()
+            };
+            let size = if entry.is_dir() { String::new() } else { s.lang().size(entry.size) };
+            let changed = if entry.modified == 0 { String::new() } else { s.lang().date(entry.modified as i64 + i64::from(entry.zone)) };
+            for (cell, text, align) in
+                [(at.modified, changed, HAlign::Start), (at.kind, kind_name, HAlign::Start), (at.size, size, HAlign::End)]
+            {
+                b.part(&target, cell, Paint::Text { text, style: SMALL, color: pal.fg2, align, wrap: false }).opacity = fade;
+            }
+        } else if !entry.below().is_empty() {
+            let line = Rect::new(caption.x, caption.bottom(), caption.w, 16.0);
+            let place = Paint::Text { text: entry.below().to_owned(), style: PLACE, color: pal.fg2, align: HAlign::Center, wrap: false };
+            b.part(&target, line, place).opacity = if enabled { 0.72 } else { 0.3 };
+        }
+
+        if carried.is_none() {
+            // The "more" button shows while the tile is hovered and counts as part of it.
+            let more = Target::ItemMore(entry.name.clone());
+            let spot = if kind.lines {
+                Rect::new(rect.right() - 27.0, rect.y + (rect.h - 24.0) / 2.0, 24.0, 24.0)
+            } else {
+                Rect::new(rect.right() - 26.0, rect.y + 2.0, 24.0, 24.0)
+            };
+            b.button(&more, spot, pal.control_radius, false, Some(clip));
+            if let Some(hit) = b.last_hit() {
+                hit.parent = Some(target.clone());
+            }
+            b.part(&more, spot.inset(4.0, 4.0), Paint::Icon { icon: Icon::More, color: pal.fg, stroke: 2.6 }).hover =
+                Some((target.clone(), HoverKind::Highlight));
+        }
+        b.end_group();
+    }
+
+    scroll_bar(b, Surface::Flyout, l.grid, scroll, l.scroll);
+}
+
+fn move_bar(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
+    let pal = b.pal;
+    let Some(moving) = &s.moving else { return };
+    let t = s.t();
+    let dir = s.open_dir().unwrap_or_default();
+    let bar = Rect::new(PAD, l.grid.bottom() + 10.0, l.grid.w, MOVE_BAR);
+    b.begin_group(&Target::MoveHere, bar, None).enter = Some(Enter::Up);
+    b.part(&Target::MoveHere, bar, Paint::Fill { color: pal.well, radius: 8.0 });
+    b.part(
+        &Target::MoveHere,
+        Rect::new(bar.x + 12.0, bar.y + 15.0, 18.0, 18.0),
+        Paint::Icon { icon: Icon::Move, color: pal.accent, stroke: 1.6 },
+    );
+
+    let (label, enabled) = match move_block(moving, &dir) {
+        None => (t.move_here, true),
+        Some(MoveBlock::AlreadyHere) => (t.move_already, false),
+        Some(MoveBlock::IntoItself) => (t.move_into_itself, false),
+    };
+    let here_w = b.width(label, BODY_STRONG) + 28.0;
+    let cancel_w = b.width(t.cancel, BODY_MEDIUM) + 24.0;
+    let here = Rect::new(bar.right() - 6.0 - here_w, bar.y + 6.0, here_w, 36.0);
+    let cancel = Rect::new(here.x - 8.0 - cancel_w, bar.y + 6.0, cancel_w, 36.0);
+    let question = fill(t.move_question, &[&moving.name]);
+    let text = Rect::new(bar.x + 38.0, bar.y, (cancel.x - 8.0 - bar.x - 38.0).max(0.0), bar.h);
+    b.label(&Target::MoveHere, text, &question, BODY, pal.fg, HAlign::Start);
+    b.end_group();
+    text_button(b, Target::MoveCancel, cancel, Pill { label: t.cancel, style: BODY_MEDIUM, fill: None, ink: pal.fg, enabled: true });
+    text_button(b, Target::MoveHere, here, Pill { label, style: BODY_STRONG, fill: Some(pal.accent_fill), ink: pal.on_accent, enabled });
+}
+
+fn ask_dialog(b: &mut Builder, t: &Strings, open: &OpenFolder, whole: Rect, rect: Rect) {
+    let pal = b.pal;
+    let Some(ask) = &open.ask else { return };
+    let entry = open.listing.entries().iter().find(|e| e.name == ask.name);
+
+    b.begin_group(&Target::AskCancel, whole, None).enter = Some(Enter::Fade);
+    b.part(&Target::AskCancel, whole, Paint::Fill { color: pal.scrim, radius: pal.radius });
+    b.end_group();
+    // Everything under the scrim is out of reach.
+    b.hit(Target::Flyout, whole, None);
+
+    b.begin_group(&Target::AskConfirm, rect, None).enter = Some(Enter::Up);
+    b.part(&Target::AskConfirm, rect, Paint::Fill { color: pal.solid, radius: pal.radius });
+    b.part(
+        &Target::AskConfirm,
+        Rect::new(rect.x + pal.radius, rect.y, (rect.w - 2.0 * pal.radius).max(0.0), 1.0),
+        Paint::Fill { color: Rgba::WHITE.alpha(0.14), radius: 0.0 },
+    );
+    let inner = rect.inset(18.0, 18.0);
+    b.part(&Target::AskConfirm, Rect::new(inner.x, inner.y, 22.0, 22.0), Paint::Icon { icon: Icon::Bin, color: pal.danger, stroke: 1.6 });
+    let title = fill(t.delete_question, &[entry.map_or(ask.name.as_str(), Entry::label)]);
+    b.label(&Target::AskConfirm, Rect::new(inner.x + 32.0, inner.y, inner.w - 32.0, 22.0), &title, TITLE, pal.fg, HAlign::Start);
+
+    let text = ask_text(entry, t);
+    let para_h = b.measure.measure(text, BODY, Some(inner.w)).h.ceil();
+    let mut y = inner.y + 32.0;
+    b.part(
+        &Target::AskConfirm,
+        Rect::new(inner.x, y, inner.w, para_h),
+        Paint::Text { text: text.to_owned(), style: BODY, color: pal.fg2, align: HAlign::Start, wrap: true },
+    );
+    y += para_h + 10.0;
+    b.end_group();
+
+    let row = Rect::new(inner.x, y, inner.w, 36.0);
+    let check = Target::AskDontAsk;
+    b.button(&check, row, pal.control_radius, false, None);
+    let box_rect = Rect::new(row.x + 2.0, row.y + 10.0, 16.0, 16.0);
+    if ask.dont_ask {
+        b.part(&check, box_rect, Paint::Fill { color: pal.accent_fill, radius: 4.0 });
+        b.part(&check, box_rect.inset(2.0, 2.0), Paint::Icon { icon: Icon::Check, color: pal.on_accent, stroke: 2.4 });
+    } else {
+        b.part(&check, box_rect, Paint::Stroke { color: pal.fg2, radius: 4.0, width: 1.5 });
+    }
+    b.label(&check, Rect::new(row.x + 26.0, row.y, row.w - 26.0, row.h), t.dont_ask, BODY, pal.fg, HAlign::Start);
+    y += 46.0;
+
+    let confirm_w = b.width(t.to_trash, BODY_STRONG) + 28.0;
+    let cancel_w = b.width(t.cancel, BODY_MEDIUM) + 28.0;
+    let confirm = Rect::new(inner.right() - confirm_w, y, confirm_w, 36.0);
+    let cancel = Rect::new(confirm.x - 8.0 - cancel_w, y, cancel_w, 36.0);
+    text_button(b, Target::AskCancel, cancel, Pill { label: t.cancel, style: BODY_MEDIUM, fill: None, ink: pal.fg, enabled: true });
+    let danger = Pill { label: t.to_trash, style: BODY_STRONG, fill: Some(pal.danger_fill), ink: Rgba::WHITE, enabled: true };
+    text_button(b, Target::AskConfirm, confirm, danger);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, FolderConfig};
+    use crate::i18n::Lang;
+    use crate::model::{EntryKind, TabId};
+    use crate::scene::testing::MonoMeasure;
+    use crate::state::{Ask, MoveOp, Rename};
+
+    fn entry(name: &str, kind: EntryKind) -> Entry {
+        Entry { name: name.into(), kind, ..Entry::default() }
+    }
+
+    fn state(entries: Vec<Entry>, rel: &[&str]) -> AppState {
+        let folders = ["Игры", "Работа"]
+            .iter()
+            .map(|t| FolderConfig {
+                path: format!("C:\\{t}").into(),
+                title: (*t).into(),
+                icon: None,
+                pinned: true,
+                id: None,
+                picture: None,
+            })
+            .collect();
+        let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
+        s.open = Some(OpenFolder {
+            tab: TabId(1),
+            rel: rel.iter().map(|r| (*r).to_owned()).collect(),
+            total: entries.len(),
+            listing: Listing::Ready(entries),
+            scroll: 0.0,
+            rename: None,
+            ask: None,
+            dying: None,
+            flash: None,
+            search: None,
+            expected: 0,
+            cursor: None,
+            pending_cursor: None,
+            pending_rename: None,
+            generation: 1,
+        });
+        s
+    }
+
+    fn files(count: usize) -> Vec<Entry> {
+        (0..count).map(|n| entry(&format!("Файл {n:02}.txt"), EntryKind::File)).collect()
+    }
+
+    fn scene(s: &AppState) -> crate::scene::Scene {
+        build(s, &MonoMeasure).expect("a folder is open").scene
+    }
+
+    #[test]
+    fn nothing_is_shown_while_no_folder_is_open() {
+        let mut s = state(files(3), &[]);
+        s.open = None;
+        assert!(build(&s, &MonoMeasure).is_none());
+    }
+
+    #[test]
+    fn the_window_hangs_under_its_tab_below_the_panel() {
+        let s = state(files(6), &[]);
+        let l = layout(&s, &MonoMeasure).expect("open");
+        let pl = panel::layout(&s, &MonoMeasure);
+        let tab = pl.tab_rect(TabId(1), 0.0).expect("tab");
+        assert_eq!(l.rect.x, tab.x);
+        assert_eq!(l.rect.y, 48.0 + PANEL_GAP);
+        assert_eq!(l.rect.w, MIN_WIDTH);
+        assert_eq!(l.columns, 4);
+    }
+
+    #[test]
+    fn a_full_folder_opens_wide_and_scrolls() {
+        let s = state(files(40), &[]);
+        let l = layout(&s, &MonoMeasure).expect("open");
+        assert_eq!(l.rect.w, WIDE_MIN_WIDTH);
+        assert_eq!(l.columns, 6);
+        assert_eq!(l.grid.h, GRID_MAX_H);
+        assert_eq!(l.scroll.max, grid_height(40, 6, TILE_H) - GRID_MAX_H);
+    }
+
+    #[test]
+    fn only_tiles_near_the_viewport_are_built() {
+        let mut s = state(files(600), &[]);
+        let all = scene(&s);
+        let tiles = |sc: &crate::scene::Scene| sc.hits.iter().filter(|h| matches!(h.target, Target::Item(_))).count();
+        assert_eq!(tiles(&all), 30, "six columns by the five rows that fit");
+        assert!(all.has_hit(&Target::Item("Файл 00.txt".into())));
+
+        s.open.as_mut().expect("open").scroll = 3.0 * (TILE_H + TILE_GAP);
+        let scrolled = scene(&s);
+        assert!(!scrolled.has_hit(&Target::Item("Файл 00.txt".into())));
+        assert!(scrolled.has_hit(&Target::Item("Файл 18.txt".into())));
+    }
+
+    #[test]
+    fn an_empty_folder_says_so() {
+        assert!(scene(&state(vec![], &[])).has_text("Папка пуста"));
+    }
+
+    #[test]
+    fn a_failed_listing_shows_the_reason() {
+        let mut s = state(vec![], &[]);
+        s.open.as_mut().expect("open").listing = Listing::Failed(crate::state::Failure::Denied);
+        assert!(scene(&s).has_text("Нет доступа: объект защищён или занят другой программой"));
+    }
+
+    #[test]
+    fn the_header_counts_the_entries_and_offers_a_new_folder() {
+        let sc = scene(&state(files(4), &[]));
+        assert!(sc.has_text("4 объекта"));
+        assert!(sc.has_text("Работа"));
+        assert!(sc.has_hit(&Target::NewFolder));
+        assert!(!sc.has_hit(&Target::Back), "there is nowhere to go back to at the top level");
+    }
+
+    #[test]
+    fn a_nested_folder_gets_a_back_button_and_clickable_ancestors() {
+        let sc = scene(&state(files(2), &["Архив", "2025"]));
+        assert!(sc.has_hit(&Target::Back));
+        assert!(sc.has_hit(&Target::Crumb(0)) && sc.has_hit(&Target::Crumb(1)));
+        assert!(!sc.has_hit(&Target::Crumb(2)), "the current level is not a link");
+        assert!(sc.has_text("2025"));
+    }
+
+    #[test]
+    fn deep_paths_collapse_into_a_dots_button() {
+        let sc = scene(&state(files(2), &["A", "B", "C", "D"]));
+        assert!(sc.has_hit(&Target::CrumbDots));
+        assert!(sc.has_hit(&Target::Crumb(3)));
+        assert!(!sc.has_hit(&Target::Crumb(0)));
+    }
+
+    #[test]
+    fn long_names_in_the_path_give_way_and_the_folder_one_is_in_keeps_its_place() {
+        let long = "Очень длинное название вложенной папки";
+        let sc = scene(&state(files(2), &[long, long]));
+        let search = sc.hit_rect(&Target::SearchButton);
+        let parent = sc.hit_rect(&Target::Crumb(1));
+        assert!(parent.w > 30.0 && parent.right() < search.x, "the folder above is cut short, not cut out");
+        // The name of the folder one is in is the bold one: it has room, and ends before the buttons.
+        let current =
+            sc.nodes.iter().find(|n| matches!(&n.paint, Paint::Text { text, style, .. } if text == long && *style == CRUMB_CURRENT));
+        let current = current.expect("the folder one is in").rect;
+        // In the narrowest window, with every button in the header, it still has room to be read.
+        assert!(current.w >= 56.0, "{current:?}");
+        assert!(current.right() <= search.x - CRUMB_END + 12.0, "it does not run into the buttons: {current:?} {search:?}");
+        // The arrows between the names stay clear of the buttons as well.
+        let arrows = sc.nodes.iter().filter(|n| matches!(n.paint, Paint::Icon { icon: Icon::Right, .. }));
+        assert!(arrows.map(|n| n.rect.right()).all(|right| right < search.x - CRUMB_END));
+    }
+
+    #[test]
+    fn every_tile_has_a_more_button_that_belongs_to_it() {
+        let sc = scene(&state(files(2), &[]));
+        let more = sc.hits.iter().find(|h| h.target == Target::ItemMore("Файл 00.txt".into())).expect("more button");
+        assert_eq!(more.parent, Some(Target::Item("Файл 00.txt".into())));
+    }
+
+    #[test]
+    fn renaming_replaces_the_tile_with_a_text_field() {
+        let mut s = state(files(2), &[]);
+        s.open.as_mut().expect("open").rename = Some(Rename { name: "Файл 01.txt".into(), value: "Новое".into(), error: false });
+        let sc = scene(&s);
+        assert_eq!(sc.edit.as_ref().map(|e| e.text.as_str()), Some("Новое"));
+        assert!(!sc.has_hit(&Target::Item("Файл 01.txt".into())));
+        assert!(sc.has_hit(&Target::Item("Файл 00.txt".into())));
+    }
+
+    #[test]
+    fn a_refused_name_explains_itself_and_shakes() {
+        let mut s = state(files(2), &[]);
+        s.open.as_mut().expect("open").rename = Some(Rename { name: "Файл 01.txt".into(), value: "a/b".into(), error: true });
+        let sc = scene(&s);
+        assert!(sc.has_text("Нельзя: \\ / : * ? \" < > |"));
+        assert!(sc.groups.iter().any(|g| g.fx == Some(Fx::Shake)));
+    }
+
+    #[test]
+    fn while_moving_only_other_folders_can_be_entered() {
+        let mut s = state(vec![entry("Архив", EntryKind::Dir), entry("Фото", EntryKind::Dir), entry("a.txt", EntryKind::File)], &[]);
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() });
+        let sc = scene(&s);
+        assert!(!sc.has_hit(&Target::Item("Архив".into())), "the folder being moved");
+        assert!(sc.has_hit(&Target::Item("Фото".into())));
+        assert!(!sc.has_hit(&Target::Item("a.txt".into())), "files are not destinations");
+        assert!(!sc.has_hit(&Target::ItemMore("Фото".into())));
+        assert!(sc.has_text("Куда переместить «Архив»?"));
+        assert!(sc.has_text("Уже здесь") && !sc.has_hit(&Target::MoveHere));
+        assert!(sc.has_hit(&Target::MoveCancel));
+    }
+
+    #[test]
+    fn a_valid_destination_enables_the_drop_button() {
+        let mut s = state(files(1), &["Фото"]);
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "a.txt".into() });
+        let sc = scene(&s);
+        assert!(sc.has_text("Сюда") && sc.has_hit(&Target::MoveHere));
+    }
+
+    #[test]
+    fn a_folder_cannot_be_dropped_into_itself() {
+        let mut s = state(files(1), &["Архив", "2025"]);
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() });
+        let sc = scene(&s);
+        assert!(sc.has_text("Нельзя в себя") && !sc.has_hit(&Target::MoveHere));
+    }
+
+    #[test]
+    fn the_delete_question_covers_the_window_and_names_the_item() {
+        let mut s = state(vec![entry("Steam.lnk", EntryKind::File)], &[]);
+        s.open.as_mut().expect("open").ask = Some(Ask { name: "Steam.lnk".into(), dont_ask: false });
+        let frame = build(&s, &MonoMeasure).expect("open");
+        let sc = &frame.scene;
+        assert!(sc.has_text("Удалить «Steam»?"));
+        assert!(sc.has_hit(&Target::AskConfirm) && sc.has_hit(&Target::AskCancel) && sc.has_hit(&Target::AskDontAsk));
+        let tile = sc.hit_rect(&Target::Item("Steam.lnk".into()));
+        let over_tile = crate::geom::Point::new(tile.x + 5.0, tile.y + 5.0);
+        assert_ne!(sc.hit_at(over_tile).map(|h| &h.target), Some(&Target::Item("Steam.lnk".into())), "the scrim blocks the grid");
+        assert!(frame.rect.h >= 198.0, "the window grows to fit the dialog");
+    }
+
+    #[test]
+    fn a_window_near_the_right_edge_hugs_its_tab_from_the_right() {
+        let folders = (0..7)
+            .map(|n| FolderConfig {
+                path: format!("C:\\f{n}").into(),
+                title: format!("Длинная папка {n}"),
+                icon: None,
+                pinned: true,
+                id: None,
+                picture: None,
+            })
+            .collect();
+        let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
+        s.open = state(files(3), &[]).open.map(|o| OpenFolder { tab: TabId(6), ..o });
+        let l = layout(&s, &MonoMeasure).expect("open");
+        let tab = panel::layout(&s, &MonoMeasure).tab_rect(TabId(6), 0.0).expect("tab");
+        assert!(s.screen.w - tab.x < 620.0, "the tab is close to the right edge");
+        assert_eq!(l.rect.right(), tab.right());
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::config::{Config, FolderConfig};
+    use crate::i18n::Lang;
+    use crate::model::{EntryKind, TabId};
+    use crate::scene::testing::MonoMeasure;
+    use crate::state::Search;
+
+    fn searching(query: &str, found: Option<Vec<Entry>>) -> AppState {
+        let folders =
+            vec![FolderConfig {
+                path: "C:\\Работа".into(), title: "Работа".into(), icon: None, pinned: true, id: None, picture: None
+            }];
+        let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
+        let tab = TabId(0);
+        let inside = vec![Entry { name: "Заметки.txt".into(), ..Entry::default() }];
+        s.open = Some(OpenFolder {
+            tab,
+            rel: Vec::new(),
+            listing: Listing::Ready(inside),
+            total: 1,
+            scroll: 0.0,
+            rename: None,
+            ask: None,
+            flash: None,
+            dying: None,
+            search: Some(Search { query: query.into(), typing: false, found, keep: 0 }),
+            expected: 0,
+            cursor: None,
+            pending_cursor: None,
+            pending_rename: None,
+            generation: 1,
+        });
+        s
+    }
+
+    fn scene(s: &AppState) -> crate::scene::Scene {
+        build(s, &MonoMeasure).expect("a folder window").scene
+    }
+
+    #[test]
+    fn the_header_offers_search_sorting_and_a_new_folder() {
+        let mut s = searching("", None);
+        if let Some(open) = &mut s.open {
+            open.search = None;
+        }
+        let scene = scene(&s);
+        for target in [Target::SearchButton, Target::SortButton, Target::NewFolder] {
+            assert!(scene.has_hit(&target), "{target:?}");
+        }
+        assert!(scene.has_text("1 объект") && scene.has_text("Заметки.txt"));
+    }
+
+    #[test]
+    fn a_search_under_way_says_so_and_one_that_found_nothing_says_that() {
+        assert!(scene(&searching("отч", None)).has_text("Ищем…"));
+        let nothing = scene(&searching("отч", Some(Vec::new())));
+        assert!(nothing.has_text("Ничего не найдено") && !nothing.has_text("Заметки.txt"));
+        assert!(nothing.has_hit(&Target::SearchClear) && !nothing.has_hit(&Target::Back));
+    }
+
+    #[test]
+    fn what_was_found_is_shown_by_name_with_the_folder_it_lies_in() {
+        let found = vec![
+            Entry { name: "Архив\\2024\\Отчёт.docx".into(), ..Entry::default() },
+            Entry { name: "Отчёты".into(), kind: EntryKind::Dir, ..Entry::default() },
+        ];
+        let scene = scene(&searching("отч", Some(found)));
+        assert!(scene.has_text("Отчёт.docx") && scene.has_text("Архив\\2024") && scene.has_text("Отчёты"));
+        assert!(scene.has_text("2 объекта") && !scene.has_text("Заметки.txt"));
+        assert!(scene.has_hit(&Target::Item("Архив\\2024\\Отчёт.docx".into())));
+    }
+
+    #[test]
+    fn pictures_and_videos_ask_for_a_picture_of_themselves_unless_that_is_switched_off() {
+        let thumbs = |s: &AppState| {
+            let scene = scene(s);
+            let wanted = |node: &&crate::scene::Node| matches!(&node.paint, Paint::FileIcon { thumb: true, .. });
+            scene.nodes.iter().filter(wanted).count()
+        };
+        let mut s = searching("", None);
+        if let Some(open) = &mut s.open {
+            open.search = None;
+            let named = |name: &str| Entry { name: name.into(), ..Entry::default() };
+            open.listing = Listing::Ready(vec![named("кот.gif"), named("клип.MP4"), named("фото.jpeg"), named("текст.txt")]);
+        }
+        assert_eq!(thumbs(&s), 3);
+        // An upright picture fills its square: the square has to be inside the tile.
+        let scene = build(&s, &MonoMeasure).expect("flyout").scene;
+        let tiles = || scene.hits.iter().filter(|hit| matches!(hit.target, Target::Item(_))).map(|hit| hit.rect);
+        let inside = |r: Rect| {
+            tiles().any(|tile| r.y >= tile.y + PICTURE_TOP && r.bottom() <= tile.y + 48.0 && r.x >= tile.x && r.right() <= tile.right())
+        };
+        let mut pictures = scene.nodes.iter().filter(|n| matches!(&n.paint, Paint::FileIcon { thumb: true, .. }));
+        assert!(pictures.all(|n| inside(n.rect)), "clear of the tile's top edge and of the name");
+        s.behavior.thumbnails = false;
+        assert_eq!(thumbs(&s), 0);
+    }
+}
