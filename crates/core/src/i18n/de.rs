@@ -66,6 +66,7 @@ pub const DE: Strings = Strings {
     font_none: "Noch keine",
     font_none_hint: "Zuerst unten eine Schriftart laden",
     font_reset: "Zurück zur Standardschrift",
+    font_size: "Schriftgröße",
     font_fetch_add: "Schriftart von Google Fonts laden",
     font_fetch_hint: "Link von fonts.google.com einfügen oder Namen eingeben, dann Enter",
     toast_font: "Schriftart installiert: {}",

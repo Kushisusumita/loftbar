@@ -202,7 +202,7 @@ fn look_rows(s: &AppState) -> Vec<Row> {
                 key: ButtonKey::Font,
                 label: look.font.clone().unwrap_or_else(|| t.font_default.to_owned()),
                 // The way back to the standard font, while another is in use.
-                extra: look.family().is_some().then_some((ButtonKey::FontReset, Icon::Undo, false)),
+                extra: (!look.has_usual_font()).then_some((ButtonKey::FontReset, Icon::Undo, false)),
             },
         )
         .icon(Icon::Text),
@@ -219,6 +219,7 @@ fn look_rows(s: &AppState) -> Vec<Row> {
             },
         )
         .icon(Icon::Archive),
+        range(t.font_size, RangeKey::FontSize, look.font_size.fraction(), format!("{}%", look.font_size.get())).icon(Icon::Ruler),
         range(t.blur, RangeKey::Blur, look.blur.fraction(), format!("{} px", look.blur.get())).icon(Icon::Cloud),
         heading(t.section_panel),
         Row::new(

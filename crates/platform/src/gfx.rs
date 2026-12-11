@@ -5,7 +5,7 @@
 //! hardware Direct3D device pulls the vendor's driver into the process and costs around
 //! fifty megabytes, for glyphs that are drawn once and then only moved by the compositor.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -267,6 +267,8 @@ pub struct Gfx {
     formats: RefCell<HashMap<(u32, Weight), IDWriteTextFormat>>,
     /// The family text is written in, when it is not the one Windows writes its own in.
     font: RefCell<Option<String>>,
+    /// What every size of text is multiplied by.
+    text_scale: Cell<f32>,
     /// The families kept beside the settings, which Windows knows nothing of.
     own_fonts: RefCell<Option<(IDWriteFontCollection, Vec<String>)>>,
     icons: RefCell<HashMap<Icon, CompositionPath>>,
@@ -374,6 +376,7 @@ impl Gfx {
                 lang: RefCell::default(),
                 formats: RefCell::default(),
                 font: RefCell::default(),
+                text_scale: Cell::new(1.0),
                 own_fonts: RefCell::default(),
                 icons: RefCell::default(),
                 glass: RefCell::default(),
@@ -397,13 +400,15 @@ impl Gfx {
     }
 
     /// Text from now on is written in `family`, or in the font of Windows when there is
-    /// none. Everything measured before is forgotten. Says whether anything changed:
+    /// none, at `scale` times the size asked for. Everything measured before is forgotten. Says whether anything changed:
     /// what is on screen then has to be drawn again.
-    pub fn set_font(&self, family: Option<&str>) -> bool {
-        if self.font.borrow().as_deref() == family {
+    pub fn set_font(&self, family: Option<&str>, scale: f32) -> bool {
+        let scale = scale.clamp(0.5, 2.0);
+        if self.font.borrow().as_deref() == family && self.text_scale.get() == scale {
             return false;
         }
         *self.font.borrow_mut() = family.map(str::to_owned);
+        self.text_scale.set(scale);
         self.formats.borrow_mut().clear();
         self.measures.borrow_mut().clear();
         true
@@ -501,7 +506,7 @@ impl Gfx {
                 weight(style_weight),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                size,
+                size * self.text_scale.get(),
                 &locale,
             )?
         };
@@ -844,7 +849,7 @@ mod tests {
         assert!(fonts.iter().any(|name| name == "Segoe UI") && fonts.iter().any(|name| name == "Consolas"), "{} families", fonts.len());
         let style = TextStyle::new(14.0, Weight::Regular);
         let usual = gfx.measure("WWWWiiii", style, None);
-        assert!(gfx.set_font(Some("Consolas")) && !gfx.set_font(Some("Consolas")), "said once, when it changes");
+        assert!(gfx.set_font(Some("Consolas"), 1.0) && !gfx.set_font(Some("Consolas"), 1.0), "said once, when it changes");
         let fixed = gfx.measure("WWWWiiii", style, None);
         assert_ne!(usual.w, fixed.w, "another family, another width");
         assert_eq!(
@@ -852,8 +857,13 @@ mod tests {
             gfx.measure("iiii", style, None).w,
             "every letter of Consolas is as wide as the next"
         );
-        assert!(gfx.set_font(None));
+        assert!(gfx.set_font(None, 1.0));
         assert_eq!(gfx.measure("WWWWiiii", style, None), usual);
+        // Larger text is wider and taller by as much as was asked.
+        assert!(gfx.set_font(None, 1.25));
+        let larger = gfx.measure("WWWWiiii", style, None);
+        assert!((larger.w / usual.w - 1.25).abs() < 0.05 && larger.h > usual.h, "{usual:?} {larger:?}");
+        assert!(gfx.set_font(None, 1.0));
         // Files that are not fonts make no family, and nothing breaks.
         assert!(gfx.families_of(&[PathBuf::from("C:\\Windows\\win.ini")]).is_empty());
         assert!(gfx.load_fonts(&[]).is_empty());

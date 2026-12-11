@@ -1355,6 +1355,16 @@ fn the_interface_can_be_written_in_any_font_of_windows_and_given_the_standard_on
     app.click(Target::Button(ButtonKey::FontReset));
     assert_eq!((app.s.look.family(), app.s.look.font.clone()), (None, None));
     assert!(app.saved() && app.s.tip.is_none());
+
+    // The size is part of the font: it has its slider, and goes back with the rest.
+    app.send(Msg::Drag { target: Target::Range(RangeKey::FontSize), fraction: 1.0, spot: Point::default() });
+    assert_eq!((app.s.config().look.font_size.get(), app.s.look.text_scale()), (130, 1.3));
+    app.send(Msg::Drag { target: Target::Range(RangeKey::FontSize), fraction: 0.53, spot: Point::default() });
+    assert_eq!(app.s.look.font_size.get(), 105, "in steps of five");
+    assert!(settings(&app).has_hit(&Target::Button(ButtonKey::FontReset)) && settings(&app).has_text("105%"));
+    app.click(Target::Button(ButtonKey::FontReset));
+    assert_eq!(app.s.look.font_size.get(), 100);
+    assert!(!settings(&app).has_hit(&Target::Button(ButtonKey::FontReset)));
 }
 
 #[test]

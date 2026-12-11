@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::color::{Hsv, Rgba, parse_color};
-use crate::config::{Accent, BarHeight, BarOpacity, Blur, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name};
+use crate::config::{
+    Accent, BarHeight, BarOpacity, Blur, FontSize, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name,
+};
 use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, Position, Shape, SortBy, Theme};
 use crate::geom::{Point, Rect};
 use crate::i18n::fill;
@@ -2016,6 +2018,7 @@ impl Cx<'_> {
             RangeKey::Blur => look.blur = Blur::at_fraction(fraction, 2),
             RangeKey::Radius => look.radius = Radius::at_fraction(fraction, 2),
             RangeKey::BarHeight => look.bar_height = BarHeight::at_fraction(fraction, 4),
+            RangeKey::FontSize => look.font_size = FontSize::at_fraction(fraction, 5),
             RangeKey::RevealDelay => self.s.behavior.reveal_delay = RevealDelay::at_fraction(fraction, 2),
             RangeKey::NameLimit => self.s.behavior.name_limit = NameLimit::at_fraction(fraction, 1),
         }
@@ -2028,10 +2031,11 @@ impl Cx<'_> {
             ButtonKey::Font => self.open_menu(MenuKind::Fonts, Anchor::Under(at)),
             ButtonKey::GoogleFont if !self.s.fonts_fetched.is_empty() => self.open_menu(MenuKind::GoogleFonts, Anchor::Under(at)),
             ButtonKey::GoogleFont => {}
-            // Back to how it was before any font was chosen: the standard one, and the
-            // one from Google Fonts switched off. The fonts fetched stay to choose from.
+            // Back to how it was before any font was chosen: the standard one at its
+            // usual size, and the one from Google Fonts switched off. The fonts fetched
+            // stay to choose from.
             ButtonKey::FontReset => {
-                (self.s.look.font, self.s.look.google_fonts) = (None, false);
+                (self.s.look.font, self.s.look.google_fonts, self.s.look.font_size) = (None, false, FontSize::new(100));
                 self.rest();
                 self.save();
             }

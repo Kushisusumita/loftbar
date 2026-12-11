@@ -280,6 +280,7 @@ pub struct Strings {
     pub font_none: &'static str,
     pub font_none_hint: &'static str,
     pub font_reset: &'static str,
+    pub font_size: &'static str,
     pub font_fetch_add: &'static str,
     pub font_fetch_hint: &'static str,
     pub toast_font: &'static str,

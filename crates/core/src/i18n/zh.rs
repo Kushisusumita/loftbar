@@ -66,6 +66,7 @@ pub const ZH: Strings = Strings {
     font_none: "暂无",
     font_none_hint: "请先用下方按钮下载字体",
     font_reset: "恢复默认字体",
+    font_size: "字体大小",
     font_fetch_add: "从 Google Fonts 下载字体",
     font_fetch_hint: "粘贴 fonts.google.com 链接或输入字体名称，然后按 Enter",
     toast_font: "已安装字体：{}",

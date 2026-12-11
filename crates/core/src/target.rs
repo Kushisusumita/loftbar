@@ -193,6 +193,7 @@ pub enum RangeKey {
     BarHeight,
     RevealDelay,
     NameLimit,
+    FontSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

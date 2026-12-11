@@ -66,6 +66,7 @@ pub const KO: Strings = Strings {
     font_none: "아직 없음",
     font_none_hint: "먼저 아래 버튼으로 글꼴을 내려받으세요",
     font_reset: "기본 글꼴로 되돌리기",
+    font_size: "글꼴 크기",
     font_fetch_add: "Google Fonts에서 글꼴 내려받기",
     font_fetch_hint: "fonts.google.com 링크나 글꼴 이름을 입력하고 Enter",
     toast_font: "글꼴 설치됨: {}",

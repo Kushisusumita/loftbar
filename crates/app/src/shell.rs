@@ -653,9 +653,9 @@ impl Shell {
     fn present(&mut self) {
         self.watch_folders();
         self.gfx.set_language(self.state.lang());
-        let family = self.state.look.family().map(str::to_owned);
-        loftbar_platform::set_edit_font(family.as_deref());
-        if self.gfx.set_font(family.as_deref()) {
+        let (family, scale) = (self.state.look.family().map(str::to_owned), self.state.look.text_scale());
+        loftbar_platform::set_edit_font(family.as_deref(), scale);
+        if self.gfx.set_font(family.as_deref(), scale) {
             self.redraw_all();
         }
         let (state, measure, monitor) = (&self.state, &*self.gfx, self.monitor);

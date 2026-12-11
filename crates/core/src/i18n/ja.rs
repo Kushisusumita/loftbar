@@ -66,6 +66,7 @@ pub const JA: Strings = Strings {
     font_none: "まだありません",
     font_none_hint: "先に下のボタンでフォントをダウンロードしてください",
     font_reset: "標準のフォントに戻す",
+    font_size: "フォントサイズ",
     font_fetch_add: "Google Fonts からフォントをダウンロード",
     font_fetch_hint: "fonts.google.com のリンクかフォント名を入力して Enter",
     toast_font: "フォントを追加しました: {}",

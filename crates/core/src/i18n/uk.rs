@@ -66,6 +66,7 @@ pub const UK: Strings = Strings {
     font_none: "Поки немає",
     font_none_hint: "Спочатку завантажте шрифт кнопкою нижче",
     font_reset: "Повернути стандартний шрифт",
+    font_size: "Розмір шрифту",
     font_fetch_add: "Завантажити шрифт із Google Fonts",
     font_fetch_hint: "Вставте посилання з fonts.google.com або назву шрифту й натисніть Enter",
     toast_font: "Шрифт установлено: {}",

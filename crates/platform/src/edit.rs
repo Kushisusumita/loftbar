@@ -62,6 +62,8 @@ thread_local! {
     /// The number goes up whenever it changes, so that the font is made again.
     static FACE: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
     static FACE_TURN: Cell<u32> = const { Cell::new(0) };
+    /// What the size of the field's text is multiplied by.
+    static FACE_SCALE: Cell<f32> = const { Cell::new(1.0) };
     static SELECT: Cell<u32> = const { Cell::new(0) };
     static ON_SELECT: Cell<u32> = const { Cell::new(0) };
 }
@@ -76,8 +78,12 @@ fn colorref(c: Rgba) -> u32 {
     u32::from(c.r) | u32::from(c.g) << 8 | u32::from(c.b) << 16
 }
 
-/// The text field writes in `family` from now on, or in the font of Windows.
-pub fn set_edit_font(family: Option<&str>) {
+/// The text field writes in `family` from now on, or in the font of Windows, at `scale`
+/// times the size asked for.
+pub fn set_edit_font(family: Option<&str>, scale: f32) {
+    if FACE_SCALE.replace(scale) != scale {
+        FACE_TURN.set(FACE_TURN.get().wrapping_add(1));
+    }
     let face: Vec<u16> =
         family.map(|name| name.encode_utf16().filter(|unit| *unit != 0).chain(std::iter::once(0)).collect()).unwrap_or_default();
     // GDI keeps no more of a family's name than this.
@@ -342,7 +348,7 @@ impl EditField {
         let (x, y) = monitor.to_px(at.x + slot.rect.x, at.y + slot.rect.y);
         let (right, bottom) = monitor.to_px(at.x + slot.rect.right(), at.y + slot.rect.bottom());
         let (w, h) = (right - x, bottom - y);
-        let font_px = (slot.style.size * monitor.scale).round() as i32;
+        let font_px = (slot.style.size * FACE_SCALE.get() * monitor.scale).round() as i32;
         let line = font_px + (font_px / 3).max(4);
 
         // SAFETY: both windows belong to this thread; GDI objects are created, selected

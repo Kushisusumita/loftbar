@@ -66,6 +66,7 @@ pub const KK: Strings = Strings {
     font_none: "Әзірге жоқ",
     font_none_hint: "Алдымен төмендегі түймемен қаріп жүктеңіз",
     font_reset: "Стандартты қаріпті қайтару",
+    font_size: "Қаріп өлшемі",
     font_fetch_add: "Google Fonts-тан қаріп жүктеу",
     font_fetch_hint: "fonts.google.com сілтемесін немесе қаріп атауын енгізіп, Enter басыңыз",
     toast_font: "Қаріп орнатылды: {}",

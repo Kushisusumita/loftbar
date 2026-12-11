@@ -66,6 +66,7 @@ pub const RU: Strings = Strings {
     font_none: "Пока нет",
     font_none_hint: "Сначала загрузите шрифт кнопкой ниже",
     font_reset: "Вернуть стандартный шрифт",
+    font_size: "Размер шрифта",
     font_fetch_add: "Загрузить шрифт из Google Fonts",
     font_fetch_hint: "Вставьте ссылку с fonts.google.com или название шрифта и нажмите Enter",
     toast_font: "Шрифт установлен: {}",

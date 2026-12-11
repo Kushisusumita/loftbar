@@ -66,6 +66,7 @@ pub const EN: Strings = Strings {
     font_none: "None yet",
     font_none_hint: "Download a font first, with the button below",
     font_reset: "Back to the standard font",
+    font_size: "Font size",
     font_fetch_add: "Download a font from Google Fonts",
     font_fetch_hint: "Paste a fonts.google.com link or type the name of a font, then press Enter",
     toast_font: "Font installed: {}",

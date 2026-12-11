@@ -78,6 +78,9 @@ pub type BarHeight = Ranged<40, 72>;
 pub type RevealDelay = Ranged<0, 200>;
 /// Characters of a folder's name shown on the panel before it is cut short.
 pub type NameLimit = Ranged<6, 60>;
+/// How large the interface is written, in per cent of its usual size. The rows and
+/// tiles keep their height, so the range is what they have room for.
+pub type FontSize = Ranged<80, 130>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -295,6 +298,8 @@ pub struct Look {
     pub google_font: Option<String>,
     /// The interface is written in `google_font`, not in `font`.
     pub google_fonts: bool,
+    /// How large text is written, in per cent of the usual size.
+    pub font_size: FontSize,
     /// Settings written by 0.1.0 and 0.1.1 kept a fetched family in `font` and said so
     /// here. Read, turned into the two fields above, and never written.
     #[serde(skip_serializing)]
@@ -310,6 +315,17 @@ impl Look {
     /// The family the interface is written in: the one from Google Fonts while that is
     /// switched on, else the one chosen among Windows' own, else none, which is the
     /// standard one.
+    /// What every size of text is multiplied by.
+    pub fn text_scale(&self) -> f32 {
+        self.font_size.as_f32() / 100.0
+    }
+
+    /// Whether the interface is written as it was before anything about the font was
+    /// chosen: the standard family at the usual size.
+    pub fn has_usual_font(&self) -> bool {
+        self.family().is_none() && self.font_size.get() == 100
+    }
+
     pub fn family(&self) -> Option<&str> {
         let google = self.google_font.as_deref().filter(|_| self.google_fonts);
         google.or(self.font.as_deref())
@@ -331,6 +347,7 @@ impl Default for Look {
             font: None,
             google_font: None,
             google_fonts: false,
+            font_size: FontSize::new(100),
             font_fetched: false,
             // The System theme starts as frosted as the taskbar it follows.
             bar_opacity: BarOpacity::new(82),
