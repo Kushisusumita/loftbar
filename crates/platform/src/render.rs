@@ -148,6 +148,13 @@ impl Motion<'_> {
         }
         let animation = self.compositor.CreateScalarKeyFrameAnimation()?;
         if let Some(from) = from {
+            // An animation takes hold a frame after the visual is first drawn. Until then
+            // the visual has to stand where the animation starts: left where it ends, it
+            // shows there for that one frame, a flash before every entrance.
+            match property {
+                "Opacity" => visual.SetOpacity(from)?,
+                _ => visual.SetRotationAngleInDegrees(from)?,
+            }
             animation.InsertKeyFrame(0.0, from)?;
         }
         animation.InsertKeyFrameWithEasingFunction(1.0, to, &self.easing(tween.ease)?)?;
@@ -165,6 +172,11 @@ impl Motion<'_> {
         }
         let animation = self.compositor.CreateVector3KeyFrameAnimation()?;
         if let Some(from) = from {
+            // As for a scalar: where it starts is where it stands until it starts.
+            match property {
+                "Offset" => visual.SetOffset(from)?,
+                _ => visual.SetScale(from)?,
+            }
             animation.InsertKeyFrame(0.0, from)?;
         }
         animation.InsertKeyFrameWithEasingFunction(1.0, to, &self.easing(tween.ease)?)?;
@@ -446,7 +458,6 @@ impl Renderer {
             // full of these arriving together must read as one movement.
             Enter::Rise { delay_ms } => {
                 let delay = u64::from(delay_ms);
-                visual.SetOpacity(0.0)?;
                 fade(Tween::new(220, Ease::Standard).after(delay))?;
                 motion.vector(visual, "Offset", Some(below(6.0)), home, Tween::new(260, Ease::Standard).after(delay))
             }
