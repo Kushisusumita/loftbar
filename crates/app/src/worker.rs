@@ -213,7 +213,11 @@ impl Worker {
         let (files, file_jobs) = channel::<Job>();
         let (report, home) = (reporter.clone(), paths.clone());
         let file_thread = spawn("loftbar-files", move || {
-            if let Ok(exe) = std::env::current_exe() {
+            // Installed from Microsoft Store, the program is the Store's to update and
+            // to list among the installed apps.
+            if !loftbar_platform::packaged()
+                && let Ok(exe) = std::env::current_exe()
+            {
                 update::clean_up(&exe);
                 if let Some(folder) = exe.parent() {
                     loftbar_platform::note_installed_version(update::UNINSTALL_KEY, folder, loftbar_core::VERSION);
@@ -291,6 +295,11 @@ impl Worker {
     }
 
     fn check_update(&self, manual: bool) {
+        // Microsoft Store brings new versions of a copy it installed: nothing to look for.
+        if loftbar_platform::packaged() {
+            self.reporter.send(Done::Update(Ok(None)));
+            return;
+        }
         let (report, stamp) = (self.reporter.clone(), self.paths.update_stamp.clone());
         spawn("loftbar-update", move || {
             let Some(current) = Version::parse(loftbar_core::VERSION) else { return };
@@ -304,6 +313,11 @@ impl Worker {
     }
 
     fn install_update(&self, manifest: Manifest) {
+        // A package's files are not the program's to replace.
+        if loftbar_platform::packaged() {
+            self.reporter.send(Done::Installed(Err(UpdateError::NoWriteAccess)));
+            return;
+        }
         let (report, swap) = (self.reporter.clone(), self.swap.clone());
         spawn("loftbar-update", move || {
             let exe = std::env::current_exe().map_err(|_| UpdateError::NoWriteAccess);

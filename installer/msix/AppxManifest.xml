@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The package Microsoft Store installs. installer/msix.ps1 fills in the {Placeholders}:
+  the identity comes from Partner Center (Product identity), the version from Cargo.toml.
+  The Store signs the package itself after certification: nothing here needs a certificate.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 rescap">
+
+  <Identity Name="{IdentityName}" Publisher="{Publisher}" Version="{Version}" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Loftbar</DisplayName>
+    <PublisherDisplayName>{PublisherDisplayName}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>A folder panel for the Windows 11 desktop.</Description>
+  </Properties>
+
+  <!-- Loftbar needs Windows 11, as the installer does. -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <!-- The languages Loftbar speaks; the Store offers a listing in each. -->
+  <Resources>
+    <Resource Language="en-us" />
+    <Resource Language="ru-ru" />
+    <Resource Language="kk-kz" />
+    <Resource Language="uk-ua" />
+    <Resource Language="ja-jp" />
+    <Resource Language="zh-cn" />
+    <Resource Language="ko-kr" />
+    <Resource Language="de-de" />
+  </Resources>
+
+  <Applications>
+    <Application Id="Loftbar" Executable="loftbar.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Loftbar"
+        Description="A folder panel for the Windows 11 desktop."
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- "Start with Windows" for the Store copy: see crates/platform/src/package.rs. -->
+        <uap5:Extension Category="windows.startupTask" Executable="loftbar.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap5:StartupTask TaskId="LoftbarStartup" Enabled="false" DisplayName="Loftbar" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <!-- A desktop program: it reaches the shell, the file system and the network as the user. -->
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

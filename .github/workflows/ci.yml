@@ -44,6 +44,12 @@ jobs:
       - name: Install, check, uninstall
         shell: pwsh
         run: ./installer/try.ps1
+      - name: Build the Microsoft Store package
+        shell: pwsh
+        run: ./installer/msix.ps1
+      - name: Install the package, check, remove
+        shell: pwsh
+        run: ./installer/msix-try.ps1
 
   msrv:
     name: Oldest supported Rust

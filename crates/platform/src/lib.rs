@@ -15,6 +15,7 @@ mod error;
 mod gfx;
 mod identity;
 mod net;
+mod package;
 mod render;
 mod shell;
 mod surface;
@@ -34,6 +35,7 @@ pub use error::{Error, Result};
 pub use gfx::{Gfx, IconBitmap, IconKey, IconRequest};
 pub use identity::{dir_by_id, dir_id};
 pub use net::https_get;
+pub use package::packaged;
 pub use shell::{
     ComApartment, KnownFolder, autostart, com_apartment, file_icon, fullscreen_app_running, known_folders, local_shift,
     note_installed_version, open, open_file, open_picture, open_url, pick_folder, properties, recycle, reveal, save_file, set_autostart,

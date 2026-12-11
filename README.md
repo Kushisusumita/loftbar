@@ -64,6 +64,14 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 
 ## Install
 
+### From Microsoft Store
+
+Loftbar is being published to Microsoft Store; the link goes here as soon as the listing is live.
+The Store copy is signed by Microsoft, so Windows installs it without a SmartScreen warning, and the
+Store keeps it up to date. Removing it is the same as for any Store app: **Settings → Apps**.
+
+### From GitHub
+
 Download `loftbar-setup.exe` from the [latest release](https://github.com/Kushisusumita/loftbar/releases/latest)
 and run it. It installs for your user only, asks for no administrator rights, adds Loftbar to the Start
 menu and to **Settings → Apps**, where it is also removed. On the first start the settings window opens;
@@ -73,16 +81,20 @@ Prefer no installer? Download `loftbar.exe` from the same page, put it in a fold
 can write to (for example `Documents\Loftbar`) and run it. To remove such a copy, quit it and delete the
 file. In both cases your settings live in `%LOCALAPPDATA%\Loftbar` and stay until you delete them.
 
-To have Loftbar start with Windows: **Settings → General → Start with Windows**.
+To have Loftbar start with Windows: **Settings → General → Start with Windows**. The Store copy
+starts through its own startup task, which Windows also lists in **Settings → Apps → Startup**.
 
 Windows SmartScreen may warn about a program it has not seen before; choose **More info → Run anyway**.
-The files are not signed with a code-signing certificate yet (see the
-[code signing policy](#code-signing-policy)). GitHub shows the SHA-256 of every file on the release
-page, if you want to be sure of what you downloaded.
+The files on GitHub are not signed with a code-signing certificate yet (see the
+[code signing policy](#code-signing-policy)); the Store copy is. GitHub shows the SHA-256 of every
+file on the release page, if you want to be sure of what you downloaded.
 
 > Lost the panel? Start `loftbar.exe` again: the copy that is already running opens its settings.
 
 ## Updating
+
+A copy from Microsoft Store is updated by the Store, like any other Store app, and does not look for
+releases on GitHub. What follows is about the copies downloaded from GitHub.
 
 Loftbar looks for a new release once a day (**Settings → About**). When there is one, the About tab says
 so and offers to install it. With **Update automatically** switched on, the new version installs itself
@@ -125,6 +137,9 @@ While a folder window, the settings or a menu has the keyboard:
 | Error log | `%LOCALAPPDATA%\Loftbar\loftbar.log` |
 | New panel folders | `%USERPROFILE%\Loftbar\` |
 
+The Store copy keeps the same files in its own place, which Windows gives every Store app
+(`%LOCALAPPDATA%\Packages\…\LocalCache\Local\Loftbar`), and removes them when the app is removed.
+
 A folder on the panel is an ordinary directory on disk. Renaming it on the panel changes only its name
 on the panel. What you delete goes to the Windows Recycle Bin.
 
@@ -153,11 +168,26 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+The installer is built with Inno Setup (`installer/build.ps1`). The package for Microsoft Store is
+built with the Windows SDK from `target\release\loftbar.exe`:
+
+```powershell
+./installer/msix.ps1 -IdentityName <Package/Identity/Name> -Publisher '<Package/Identity/Publisher>' -PublisherDisplayName <Publisher display name>
+```
+
+The three values are the app's identity in Partner Center (**Product management → Product
+identity**). Without them the package gets a stand-in identity: it builds and installs for a test,
+and the Store refuses it. The release workflow builds `loftbar.msix` with the real identity when the
+repository variables `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME` are set,
+and attaches it to the release, ready to upload.
+
 ## Code signing policy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org). The project has applied for it; until the application is
-approved, the files of a release carry no code-signing signature.
+- **Microsoft Store.** The package in the Store is signed by Microsoft after it passes the Store's
+  certification. That signature is what Windows checks when it installs the app.
+- **GitHub.** The program and the installer on the release page carry no code-signing signature yet.
+  What protects them is described under [Updating](#updating): every release is described by a
+  manifest signed with the project's own key, and a copy that updates itself installs nothing else.
 
 Every release is built by GitHub Actions from the tagged commit of this repository, and only after
 formatting, lints and the whole test suite have passed on that commit. Nothing built anywhere else is
