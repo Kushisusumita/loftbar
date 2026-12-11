@@ -230,6 +230,7 @@ pub const KO: Strings = Strings {
     own_picture: "내 그림…",
     pictures_kind: "그림 및 프로그램",
     err_picture: "이 파일은 사용할 수 없습니다. 4MB 이하의 그림이나 프로그램이 필요합니다",
+    err_system_folder: "Windows 자체 폴더입니다. 목록에서 제거만 할 수 있습니다",
     err_not_recycled: "휴지통으로 이동할 수 없습니다. 삭제된 항목이 없습니다.",
     err_failed: "작업에 실패했습니다: {}",
     err_open: "열 수 없습니다: {}",

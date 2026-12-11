@@ -179,6 +179,7 @@ impl Cx<'_> {
                 self.close_folder();
                 self.s.settings = None;
             }
+            Msg::SystemFolders(folders) => self.s.system_folders = folders,
             Msg::Fonts { all, fetched } => {
                 (self.s.fonts, self.s.fonts_fetched) = (all, fetched);
                 self.want_font();
@@ -1661,6 +1662,10 @@ impl Cx<'_> {
             MenuAction::ShiftTab(id, by) => self.shift_tab(id, by),
             MenuAction::UnpinTab(id) => self.unpin(id),
             MenuAction::ForgetTab(id) => self.forget(id),
+            // The desktop, the libraries and what they lie in are Windows' to keep.
+            MenuAction::DeleteTab(id) if self.s.folder(id).is_some_and(|f| self.s.holds_system_folder(&f.path)) => {
+                self.alert(self.s.t().err_system_folder.to_owned());
+            }
             MenuAction::DeleteTab(id) => self.ask(Confirm::DeleteFolder(id)),
             MenuAction::PinTab(id) => self.pin(id),
             MenuAction::ChooseIcon(what) => follow_with(self, MenuKind::Icons(what)),

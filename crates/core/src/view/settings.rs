@@ -668,13 +668,15 @@ fn row(b: &mut Builder, index: usize, placed: &Placed, rect: Rect, clip: usize, 
         }
         Control::Folder { id, glyph, pinned, missing } => {
             let mid = rect.y + (rect.h / 2.0).round();
-            if *pinned && !*missing {
-                // The whole label is the handle: a folder is dragged by its name.
-                let handle = Rect::new(rect.x, rect.y, placed.label_x + placed.label_w, rect.h);
+            // The whole label answers to the pointer on every row, so that each has its
+            // menu; a folder that is on the panel is also dragged by it.
+            let handle = Rect::new(rect.x, rect.y, placed.label_x + placed.label_w, rect.h);
+            let on_panel = *pinned && !*missing;
+            if on_panel {
                 b.part(&key, Rect::new(rect.x, mid - 8.0, 16.0, 16.0), Paint::Icon { icon: Icon::Grip, color: pal.fg2, stroke: 2.2 })
                     .opacity = 0.7;
-                b.hit(key.clone(), handle, Some(clip)).grab = true;
             }
+            b.hit(key.clone(), handle, Some(clip)).grab = on_panel;
             let spot = Rect::new(rect.x + 18.0, mid - 14.0, 28.0, 28.0);
             let choose = Target::FolderIcon(*id);
             b.button(&choose, spot, pal.control_radius, false, Some(clip));
@@ -1041,7 +1043,9 @@ mod tests {
         let sc = scene(&state(SettingsTab::Folders));
         let handle = sc.hits.iter().find(|h| h.target == Target::FolderRow(TabId(0))).expect("handle");
         assert!(handle.grab);
-        assert!(!sc.has_hit(&Target::FolderRow(TabId(2))), "a folder that is not on the panel has no place to change");
+        let hidden =
+            sc.hits.iter().find(|h| h.target == Target::FolderRow(TabId(2))).expect("every row answers to the pointer, for its menu");
+        assert!(!hidden.grab, "a folder that is not on the panel has no place to change");
         let slots = folder_slots(&state(SettingsTab::Folders), &MonoMeasure);
         assert_eq!(slots.iter().map(|slot| slot.id).collect::<Vec<_>>(), [TabId(0), TabId(1)]);
         assert_eq!(slots[1].start, slots[0].start + slots[0].len);

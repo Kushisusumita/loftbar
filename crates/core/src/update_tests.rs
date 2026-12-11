@@ -1396,6 +1396,28 @@ fn settings_from_another_machine_have_their_font_fetched_again_once() {
     assert!(app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() }).is_empty());
 }
 
+#[test]
+fn a_folder_windows_keeps_for_the_user_can_leave_the_list_and_is_never_deleted_from_the_disk() {
+    let mut app = App::new();
+    app.send(Msg::SystemFolders(vec!["C:\\Работа".into(), "C:\\Users\\me\\Desktop".into()]));
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Folders));
+    app.context(Target::FolderRow(WORK));
+    let delete = menu_items(&app.s).into_iter().find(|item| item.label == "Удалить папку…").expect("the item is there");
+    assert!(!delete.enabled, "greyed out: this one is not ours to delete");
+    // Even asked for outright, nothing is deleted and nothing is asked.
+    let effects = app.send(Msg::Pointer(Pointer {
+        kind: PointerKind::Click,
+        target: Target::MenuItem(3),
+        at: Point::default(),
+        rect: Rect::default(),
+    }));
+    assert!(effects.iter().all(|effect| !matches!(effect, Effect::Fs(_))) && app.s.confirm.is_none());
+
+    app.context(Target::FolderRow(GAMES));
+    assert!(menu_items(&app.s).iter().any(|item| item.label == "Удалить папку…" && item.enabled), "an ordinary folder can be");
+}
+
 // ── Language ────────────────────────────────────────────────────────────────────
 
 #[test]

@@ -508,9 +508,9 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         let icon_color = if entry.is_dir() { pal.icon } else { pal.fg3 };
         // Files wear what File Explorer shows for them; folders keep the panel's own icons.
         let native = !entry.is_dir();
-        // A picture or a video shows a picture of itself, larger than an icon. A line of
-        // a table has no room for one.
-        let thumb = s.behavior.thumbnails && entry.is_picture() && !kind.lines;
+        // A picture or a video shows a picture of itself: larger than an icon in a tile,
+        // as large as one in a line of a table.
+        let thumb = s.behavior.thumbnails && entry.is_picture();
         // A folder the user gave a picture of their own wears that.
         let worn = s.picture_of(&dir, entry);
         let side = if thumb {
@@ -577,7 +577,10 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         if enabled {
             // The entry the keyboard is on is marked the way the open folder is on the panel.
             b.button(&target, rect, pal.tile_radius, open.cursor == Some(index), Some(clip));
-            b.part(&target, glyph, picture).hover = Some((target.clone(), HoverKind::Lift));
+            // An icon lifts a little under the pointer. A picture fills the room it has:
+            // lifted, an upright one would reach out of its tile.
+            let lifts = !matches!(picture, Paint::FileIcon { thumb: true, .. });
+            b.part(&target, glyph, picture).hover = lifts.then(|| (target.clone(), HoverKind::Lift));
         } else {
             b.part(&target, glyph, picture).opacity = fade;
         }

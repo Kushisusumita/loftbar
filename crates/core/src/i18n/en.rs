@@ -230,6 +230,7 @@ pub const EN: Strings = Strings {
     own_picture: "Your own picture…",
     pictures_kind: "Pictures and programs",
     err_picture: "This file will not do: a picture of up to 4 MB or a program is needed",
+    err_system_folder: "Windows keeps this folder for itself: it can only be removed from the list",
     err_not_recycled: "Could not move it to the Recycle Bin. Nothing was deleted.",
     err_failed: "It did not work: {}",
     err_open: "Could not open: {}",

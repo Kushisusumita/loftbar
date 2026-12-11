@@ -160,7 +160,9 @@ fn folder_menu(s: &AppState, id: TabId) -> Vec<MenuItem> {
         item(t.open_in_explorer, Icon::FolderOpen, MenuAction::ExploreTab(id)).enabled(!folder.missing),
         item(t.icon_item, Icon::Star, MenuAction::ChooseIcon(IconFor::Tab(id))),
         item(t.forget_folder, Icon::Minus, MenuAction::ForgetTab(id)).separated(),
-        item(t.delete_folder, Icon::Bin, MenuAction::DeleteTab(id)).enabled(!folder.missing).danger(),
+        item(t.delete_folder, Icon::Bin, MenuAction::DeleteTab(id))
+            .enabled(!folder.missing && !s.holds_system_folder(&folder.path))
+            .danger(),
     ]
 }
 

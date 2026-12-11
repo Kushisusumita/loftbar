@@ -230,6 +230,7 @@ pub const DE: Strings = Strings {
     own_picture: "Eigenes Bild…",
     pictures_kind: "Bilder und Programme",
     err_picture: "Diese Datei eignet sich nicht: Es wird ein Bild bis 4 MB oder ein Programm gebraucht",
+    err_system_folder: "Dieser Ordner gehört zu Windows: Er lässt sich nur aus der Liste entfernen",
     err_not_recycled: "Verschieben in den Papierkorb nicht möglich. Es wurde nichts gelöscht.",
     err_failed: "Vorgang fehlgeschlagen: {}",
     err_open: "Öffnen nicht möglich: {}",

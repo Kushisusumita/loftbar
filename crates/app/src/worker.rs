@@ -221,7 +221,7 @@ impl Worker {
             }
             // The Recycle Bin is reached through COM.
             let _com = loftbar_platform::com_apartment();
-            files::retire_own_trash(&home.old_trash, &|path| files::recycle(path, &home.data));
+            files::retire_own_trash(&home.old_trash, &|path| files::recycle(path, &home.data, &[]));
             report.send(Done::Pictures(files::pictures(&home.pictures)));
             for job in file_jobs {
                 if let Some(result) = run(job, &home) {
@@ -374,7 +374,8 @@ fn file_job(request: FsRequest, paths: &Paths) -> Result<FsOutcome, Failure> {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             // A refusal of ours, or nothing there, is said as what it is; anything else
             // means the Recycle Bin did not take the item, and so it was not deleted.
-            return files::recycle(&path, &paths.data).map(|()| FsOutcome::Recycled { name }).map_err(|error| match error.kind() {
+            let kept = loftbar_platform::system_folders();
+            return files::recycle(&path, &paths.data, &kept).map(|()| FsOutcome::Recycled { name }).map_err(|error| match error.kind() {
                 io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => files::explain(&error),
                 _ => Failure::NotRecycled,
             });

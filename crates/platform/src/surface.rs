@@ -38,6 +38,10 @@ pub enum SurfaceKind {
     Panel,
     /// Takes focus when shown, so that a click anywhere else deactivates it.
     Popup,
+    /// Takes focus like a popup, and is brought to the front again whenever what it
+    /// shows changes: a menu or a question lies over the window it was called from, and
+    /// that window comes to the front each time it is clicked.
+    Menu,
     /// Shown without taking focus.
     Passive,
     /// Shown without taking focus, and only looked at: the pointer passes through it.
@@ -144,7 +148,7 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(gfx: Rc<Gfx>, id: WindowId, kind: SurfaceKind, monitor: Monitor) -> Result<Self> {
-        let window = Window::new(id, kind == SurfaceKind::Popup, kind == SurfaceKind::Said)?;
+        let window = Window::new(id, matches!(kind, SurfaceKind::Popup | SurfaceKind::Menu), kind == SurfaceKind::Said)?;
         let compositor = gfx.compositor();
         let target = window.target(compositor)?;
         let root = compositor.CreateContainerVisual()?;
@@ -178,6 +182,17 @@ impl Surface {
         })
     }
 
+    /// Fading away while still the window the user is working in: when it is gone,
+    /// Windows would put in front whatever was there before it, of any program.
+    pub fn leaves_with_the_keyboard(&self) -> bool {
+        self.visible && self.closing && self.window.is_foreground()
+    }
+
+    /// Becomes the window the user is working in.
+    pub fn take_keyboard(&self) {
+        self.window.take_foreground();
+    }
+
     pub fn is_visible(&self) -> bool {
         self.visible && !self.closing
     }
@@ -204,7 +219,7 @@ impl Surface {
     }
 
     pub(crate) fn takes_focus(&self) -> bool {
-        self.kind == SurfaceKind::Popup
+        matches!(self.kind, SurfaceKind::Popup | SurfaceKind::Menu)
     }
 
     /// Asks the window to report a pointer that is resting on it; see
@@ -240,6 +255,8 @@ impl Surface {
                 Some((scene, _)) => {
                     self.renderer.stay(&self.gfx)?;
                     self.scene = Some(scene);
+                    // Whatever was clicked to call it back has come to the front since.
+                    self.window.show(self.takes_focus());
                 }
                 None => self.visible = false,
             }
@@ -271,8 +288,11 @@ impl Surface {
             self.renderer.enter_scene(&self.gfx, enter, frame.rect.size(), motion)?;
         }
         if !self.visible {
-            self.window.show(self.kind == SurfaceKind::Popup);
+            self.window.show(self.takes_focus());
             self.visible = true;
+        } else if self.kind == SurfaceKind::Menu {
+            // Called again from a window that has just been clicked, and so raised.
+            self.window.show(true);
         } else if matches!(self.kind, SurfaceKind::Passive | SurfaceKind::Said) {
             // A tooltip or a toast that says something new goes back over whatever has
             // come to lie on top of it since it was first shown.

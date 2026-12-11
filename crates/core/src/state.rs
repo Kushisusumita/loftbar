@@ -58,6 +58,9 @@ pub struct AppState {
     pub tip: Option<Tip>,
     /// What a folder is dragged along is scrolling under it, step by step.
     pub(crate) drag_scrolling: bool,
+    /// The folders Windows itself keeps for the user: the profile, the desktop, the
+    /// libraries. They can leave the list, and are never deleted from the disk.
+    pub system_folders: Vec<PathBuf>,
     /// The families the interface can be written in, by name, and those of them that
     /// were fetched from Google Fonts.
     pub fonts: Vec<String>,
@@ -480,6 +483,7 @@ impl AppState {
             picture_for: None,
             shared_edges: SharedEdges::default(),
             dropping: false,
+            system_folders: Vec::new(),
             fonts: Vec::new(),
             fonts_fetched: Vec::new(),
             font_busy: false,
@@ -533,6 +537,12 @@ impl AppState {
 
     pub(crate) fn folder_mut(&mut self, id: TabId) -> Option<&mut Folder> {
         self.folders.iter_mut().find(|f| f.id == id)
+    }
+
+    /// Whether deleting `path` would take away a folder Windows keeps for the user: one
+    /// of them, or a directory one of them lies in.
+    pub fn holds_system_folder(&self, path: &Path) -> bool {
+        self.system_folders.iter().any(|kept| is_within(kept, path))
     }
 
     /// Calls the starter folders by their names in the language in use, unless the user
@@ -730,6 +740,8 @@ pub enum Msg {
         all: Vec<String>,
         fetched: Vec<String>,
     },
+    /// Where the folders are that Windows itself keeps for the user.
+    SystemFolders(Vec<PathBuf>),
     /// A font asked for from Google Fonts has arrived under this name, or has not.
     FontFetched(Result<String, Failure>),
     PanelHover(bool),

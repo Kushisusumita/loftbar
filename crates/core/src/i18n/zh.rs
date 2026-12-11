@@ -230,6 +230,7 @@ pub const ZH: Strings = Strings {
     own_picture: "自己的图片…",
     pictures_kind: "图片和程序",
     err_picture: "此文件不适用：需要不超过 4 MB 的图片或程序",
+    err_system_folder: "这是 Windows 自己的文件夹：只能从列表中移除",
     err_not_recycled: "无法移到回收站。未删除任何内容。",
     err_failed: "操作失败：{}",
     err_open: "无法打开：{}",

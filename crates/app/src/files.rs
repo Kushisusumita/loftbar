@@ -412,10 +412,14 @@ fn remove(path: &Path) -> io::Result<()> {
 /// Deletes what is at `path` the one way that can be taken back: into the Windows
 /// Recycle Bin. A link is only taken away itself: it holds nothing, and what it points
 /// at must stay. Where the Recycle Bin will not take the item, nothing happens to it.
-/// Loftbar does not delete the folder its own settings live in.
-pub fn recycle(path: &Path, own_data: &Path) -> io::Result<()> {
+/// Loftbar does not delete the folder its own settings live in, nor any of `kept`, the
+/// folders Windows keeps for the user, nor a directory one of those lies in.
+pub fn recycle(path: &Path, own_data: &Path, kept: &[PathBuf]) -> io::Result<()> {
     if path.parent().is_none() {
         return Err(refuse("a drive cannot be deleted"));
+    }
+    if kept.iter().any(|folder| is_within(folder, path)) {
+        return Err(refuse("Windows keeps this folder for the user"));
     }
     if is_within(own_data, path) {
         return Err(refuse("Loftbar keeps its own data in this folder"));
@@ -770,7 +774,7 @@ mod tests {
         let link = tmp.path().join("link");
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(tmp.path().join("target")).output();
         assert!(made.expect("mklink runs").status.success());
-        recycle(&link, &tmp.path().join("data")).expect("a link is removed");
+        recycle(&link, &tmp.path().join("data"), &[]).expect("a link is removed");
         assert!(link.symlink_metadata().is_err(), "the link is gone");
         assert_eq!(fs::read_to_string(kept).expect("readable"), "still here");
     }
@@ -779,12 +783,19 @@ mod tests {
     fn a_drive_what_is_not_there_and_loftbars_own_data_are_not_deleted() {
         let tmp = TempDir::new("recycle-refused");
         let data = tmp.dir("home/data");
-        let refused = |path: &Path| recycle(path, &data).map_err(|error| explain(&error));
+        let kept = [tmp.path().join("Desktop")];
+        let refused = |path: &Path| recycle(path, &data, &kept).map_err(|error| explain(&error));
         assert_eq!(refused(Path::new("C:\\")), Err(Failure::Refused));
         assert_eq!(refused(&tmp.path().join("home")), Err(Failure::Refused), "the settings live inside it");
         assert_eq!(refused(&data), Err(Failure::Refused));
         assert_eq!(refused(&tmp.path().join("nothing here")), Err(Failure::NotFound));
         assert!(data.is_dir());
+        // A folder Windows keeps for the user, and whatever it lies in, stay where they are.
+        let desktop = tmp.dir("Desktop");
+        tmp.file("Desktop/note.txt", "kept");
+        assert_eq!(refused(&desktop), Err(Failure::Refused));
+        assert_eq!(refused(tmp.path()), Err(Failure::Refused), "the desktop lies in it");
+        assert!(desktop.join("note.txt").is_file());
     }
 
     #[test]

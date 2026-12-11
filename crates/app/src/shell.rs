@@ -216,9 +216,9 @@ impl Shell {
         Ok(Self {
             state,
             flyout: surface(FLYOUT, SurfaceKind::Popup)?,
-            menu: surface(MENU, SurfaceKind::Popup)?,
+            menu: surface(MENU, SurfaceKind::Menu)?,
             settings: surface(SETTINGS, SurfaceKind::Popup)?,
-            confirm: surface(CONFIRM, SurfaceKind::Popup)?,
+            confirm: surface(CONFIRM, SurfaceKind::Menu)?,
             toast: surface(TOAST, SurfaceKind::Passive)?,
             tip: surface(TIP, SurfaceKind::Said)?,
             sensors: Vec::new(),
@@ -248,6 +248,7 @@ impl Shell {
             Event::Started => {
                 // Before anything is drawn: the font the settings name may be one of ours.
                 self.reload_fonts();
+                self.send(Msg::SystemFolders(loftbar_platform::system_folders()));
                 self.send(Msg::Neighbours(self.shared_edges(&self.monitor)));
                 self.send(Msg::Started);
                 // A panel that hides shows nothing at all when first started; the
@@ -689,6 +690,16 @@ impl Shell {
         if std::mem::take(&mut self.poke_panel) && !self.panel.poke_pointer() {
             // The pointer left while the panel was on its way over.
             self.inbox.push_back(Msg::PanelHover(false));
+        }
+
+        // A menu or a question that is going away hands the keyboard to the window it
+        // lay over. Left to Windows, it could go to whatever program was in front before
+        // ours, and then everything of ours would close as if the user had left.
+        if [&self.menu, &self.confirm].into_iter().any(Surface::leaves_with_the_keyboard) {
+            let ours = [&self.menu, &self.confirm, &self.settings, &self.flyout];
+            if let Some(heir) = ours.into_iter().find(|surface| surface.is_visible()) {
+                heir.take_keyboard();
+            }
         }
 
         match (panel_edit, menu_edit, flyout_edit) {

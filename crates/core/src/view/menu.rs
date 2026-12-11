@@ -14,7 +14,8 @@ const PAD: f32 = 6.0;
 const ITEM_H: f32 = 36.0;
 const RULE_H: f32 = 13.0;
 const TITLE_H: f32 = 30.0;
-const MAX_H: f32 = 352.0;
+/// Tall enough for the longest menu there is, the orders of a folder, to show whole.
+const MAX_H: f32 = 460.0;
 /// Menus stay this far from the screen edges.
 const EDGE: f32 = 4.0;
 

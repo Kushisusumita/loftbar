@@ -20,11 +20,11 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, S
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, FOF_ALLOWUNDO, FOF_NO_UI, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileOperation,
-    IFileOperationProgressSink, IFileOperationProgressSink_Impl, IFileSaveDialog, ILCreateFromPathW, ILFree, IShellItem,
-    IShellItemImageFactory, KF_FLAG_DEFAULT, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHAppBarMessage,
-    SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
+    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog,
+    IFileOpenDialog, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IFileSaveDialog, ILCreateFromPathW,
+    ILFree, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHAppBarMessage, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
     SHGetKnownFolderPath, SHOP_FILEPATH, SHObjectProperties, SHOpenFolderAndSelectItems, SHQueryUserNotificationState, SIGDN_FILESYSPATH,
     SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteExW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
@@ -550,6 +550,14 @@ pub enum KnownFolder {
     Documents,
     Pictures,
     Videos,
+}
+
+/// The folders Windows itself keeps for the user: the profile, the desktop and the
+/// libraries, wherever they are on this machine.
+pub fn system_folders() -> Vec<PathBuf> {
+    let kept =
+        [FOLDERID_Profile, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos];
+    kept.iter().filter_map(known_folder).collect()
 }
 
 /// The known folders that exist on this machine, with where they are.

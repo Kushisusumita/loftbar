@@ -230,6 +230,7 @@ pub const JA: Strings = Strings {
     own_picture: "自分の画像…",
     pictures_kind: "画像とプログラム",
     err_picture: "このファイルは使えません。4 MB 以下の画像かプログラムが必要です",
+    err_system_folder: "Windows 自身のフォルダーです。一覧から外すことだけできます",
     err_not_recycled: "ごみ箱に移動できませんでした。何も削除されていません。",
     err_failed: "操作に失敗しました: {}",
     err_open: "開けませんでした: {}",
