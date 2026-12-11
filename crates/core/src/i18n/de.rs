@@ -228,6 +228,7 @@ pub const DE: Strings = Strings {
     err_exists: "Ein Element mit diesem Namen ist bereits vorhanden",
     err_refused: "Das ist nicht möglich",
     own_picture: "Eigenes Bild…",
+    icon_reset: "Zurück zum üblichen Symbol",
     pictures_kind: "Bilder und Programme",
     err_picture: "Diese Datei eignet sich nicht: Es wird ein Bild bis 4 MB oder ein Programm gebraucht",
     err_system_folder: "Dieser Ordner gehört zu Windows: Er lässt sich nur aus der Liste entfernen",

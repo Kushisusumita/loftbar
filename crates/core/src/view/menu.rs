@@ -164,6 +164,13 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
         b.label(&Target::Menu, Rect::new(PAD + 10.0, PAD, size.w - 2.0 * PAD - 20.0, TITLE_H), title, SMALL, pal.fg2, HAlign::Start);
     }
     b.hit(Target::Menu, whole, None);
+    // Beside the title of the icons: the way back to the icon there was, when another
+    // has been chosen.
+    if matches!(s.menu.as_ref().map(|m| &m.kind), Some(MenuKind::Icons(what)) if s.has_own_icon(what)) {
+        let spot = Rect::new(size.w - PAD - SCROLL_STRIP - 28.0, PAD + 1.0, 28.0, 28.0);
+        b.button(&Target::IconReset, spot, pal.control_radius, false, None);
+        b.lifting_icon(&Target::IconReset, spot.inset(6.0, 6.0), Icon::Undo, pal.fg2, 1.8);
+    }
 
     let scroll = s.menu.as_ref().map_or(0.0, |m| m.scroll).clamp(0.0, l.scroll.max);
     match &l.body {

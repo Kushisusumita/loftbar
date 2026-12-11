@@ -228,6 +228,7 @@ pub const RU: Strings = Strings {
     err_exists: "Объект с таким именем уже есть",
     err_refused: "Так сделать нельзя",
     own_picture: "Свой значок…",
+    icon_reset: "Вернуть обычный значок",
     pictures_kind: "Изображения и программы",
     err_picture: "Этот файл не подойдёт: нужно изображение до 4 МБ или программа",
     err_system_folder: "Это папка самой Windows: её можно только убрать из списка",

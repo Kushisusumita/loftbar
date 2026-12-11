@@ -228,6 +228,7 @@ pub const UK: Strings = Strings {
     err_exists: "Об'єкт із такою назвою вже є",
     err_refused: "Так зробити не можна",
     own_picture: "Свій значок…",
+    icon_reset: "Повернути звичайний значок",
     pictures_kind: "Зображення та програми",
     err_picture: "Цей файл не підійде: потрібне зображення до 4 МБ або програма",
     err_system_folder: "Це папка самої Windows: її можна лише прибрати зі списку",

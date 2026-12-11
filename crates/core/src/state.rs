@@ -539,6 +539,15 @@ impl AppState {
         self.folders.iter_mut().find(|f| f.id == id)
     }
 
+    /// Whether an icon or a picture was chosen for `what`, so that there is one to give
+    /// back.
+    pub fn has_own_icon(&self, what: &IconFor) -> bool {
+        match what {
+            IconFor::Tab(id) => self.folder(*id).is_some_and(|folder| folder.own_icon || folder.picture.is_some()),
+            IconFor::Path(path) => self.icon_choices.iter().any(|choice| same_path(&choice.path, path)),
+        }
+    }
+
     /// Whether deleting `path` would take away a folder Windows keeps for the user: one
     /// of them, or a directory one of them lies in.
     pub fn holds_system_folder(&self, path: &Path) -> bool {

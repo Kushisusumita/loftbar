@@ -228,6 +228,7 @@ pub const JA: Strings = Strings {
     err_exists: "同じ名前の項目が既に存在します",
     err_refused: "この操作は実行できません",
     own_picture: "自分の画像…",
+    icon_reset: "元のアイコンに戻す",
     pictures_kind: "画像とプログラム",
     err_picture: "このファイルは使えません。4 MB 以下の画像かプログラムが必要です",
     err_system_folder: "Windows 自身のフォルダーです。一覧から外すことだけできます",

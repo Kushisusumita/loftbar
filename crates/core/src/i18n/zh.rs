@@ -228,6 +228,7 @@ pub const ZH: Strings = Strings {
     err_exists: "已存在同名项目",
     err_refused: "无法执行此操作",
     own_picture: "自己的图片…",
+    icon_reset: "恢复默认图标",
     pictures_kind: "图片和程序",
     err_picture: "此文件不适用：需要不超过 4 MB 的图片或程序",
     err_system_folder: "这是 Windows 自己的文件夹：只能从列表中移除",

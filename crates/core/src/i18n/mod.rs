@@ -454,6 +454,7 @@ pub struct Strings {
     pub err_exists: &'static str,
     pub err_refused: &'static str,
     pub own_picture: &'static str,
+    pub icon_reset: &'static str,
     pub pictures_kind: &'static str,
     pub err_picture: &'static str,
     pub err_system_folder: &'static str,

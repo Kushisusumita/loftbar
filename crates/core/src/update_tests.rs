@@ -1418,6 +1418,41 @@ fn a_folder_windows_keeps_for_the_user_can_leave_the_list_and_is_never_deleted_f
     assert!(menu_items(&app.s).iter().any(|item| item.label == "Удалить папку…" && item.enabled), "an ordinary folder can be");
 }
 
+#[test]
+fn an_icon_that_was_chosen_can_be_given_back_and_the_button_says_so() {
+    let mut app = App::new();
+    let usual = app.s.folder(WORK).expect("work").icon;
+    let picker = |app: &App| view::menu::build(&app.s, &MonoMeasure).expect("the icons").scene;
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    assert!(!picker(&app).has_hit(&Target::IconReset), "nothing was chosen: there is nothing to give back");
+    app.click(Target::IconChoice(7));
+    assert_ne!(app.s.folder(WORK).expect("work").icon, usual);
+
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    assert!(picker(&app).has_hit(&Target::IconReset));
+    app.pointer(PointerKind::Enter, Target::IconReset);
+    app.send(Msg::Timer(TimerId::Tip));
+    assert!(matches!(app.s.tip, Some(Tip::Hint { text: "Вернуть обычный значок", .. })), "said even though a menu is open");
+    app.click(Target::IconReset);
+    let folder = app.s.folder(WORK).expect("work");
+    assert_eq!((folder.icon, folder.own_icon, folder.picture.clone()), (usual, false, None));
+    assert!(app.s.menu.is_none() && app.s.tip.is_none() && app.saved());
+    assert_eq!(app.s.config().folders.iter().find(|f| f.title == "Работа").and_then(|f| f.icon), None, "nothing is kept of the choice");
+
+    // A picture of one's own is given back the same way, and so is the icon of a folder inside.
+    app.send(Msg::Pictures(vec!["0123456789abcdef.png".into()]));
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    app.click(Target::PictureChoice(0));
+    assert!(app.s.folder(WORK).is_some_and(|f| f.picture.is_some()));
+    app.context(Target::Tab(WORK));
+    app.pick("Значок…");
+    app.click(Target::IconReset);
+    assert!(app.s.folder(WORK).is_some_and(|f| f.picture.is_none() && !f.own_icon));
+}
+
 // ── Language ────────────────────────────────────────────────────────────────────
 
 #[test]

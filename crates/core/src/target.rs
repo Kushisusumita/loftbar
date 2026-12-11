@@ -52,6 +52,8 @@ pub enum Target {
     PictureChoice(usize),
     /// Asks for a picture file to add to the user's own.
     PickPicture,
+    /// Gives back the icon a folder had before one was chosen for it.
+    IconReset,
     /// Opens the choice of how a folder window shows its entries.
     ViewButton,
     /// The title of a column of a folder window shown as a table: orders by it.

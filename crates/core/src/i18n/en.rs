@@ -228,6 +228,7 @@ pub const EN: Strings = Strings {
     err_exists: "An item with this name already exists",
     err_refused: "This cannot be done",
     own_picture: "Your own picture…",
+    icon_reset: "Back to the usual icon",
     pictures_kind: "Pictures and programs",
     err_picture: "This file will not do: a picture of up to 4 MB or a program is needed",
     err_system_folder: "Windows keeps this folder for itself: it can only be removed from the list",

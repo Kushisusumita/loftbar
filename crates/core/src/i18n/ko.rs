@@ -228,6 +228,7 @@ pub const KO: Strings = Strings {
     err_exists: "같은 이름의 항목이 이미 있습니다",
     err_refused: "이 작업은 수행할 수 없습니다",
     own_picture: "내 그림…",
+    icon_reset: "기본 아이콘으로 되돌리기",
     pictures_kind: "그림 및 프로그램",
     err_picture: "이 파일은 사용할 수 없습니다. 4MB 이하의 그림이나 프로그램이 필요합니다",
     err_system_folder: "Windows 자체 폴더입니다. 목록에서 제거만 할 수 있습니다",

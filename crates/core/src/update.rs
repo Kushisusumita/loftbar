@@ -271,7 +271,10 @@ impl Cx<'_> {
     /// show all of it, or what a button without words does.
     fn tip_of(&self, target: &Target, by: Rect) -> Option<Tip> {
         let s = &*self.s;
-        if s.menu.is_some() || s.confirm.is_some() || s.drag.is_some() {
+        // A menu takes the pointer for itself; of what is in a menu, only a button
+        // without words says what it does.
+        let in_menu = matches!(target, Target::IconReset);
+        if (s.menu.is_some() && !in_menu) || s.confirm.is_some() || s.drag.is_some() {
             return None;
         }
         let t = s.t();
@@ -285,6 +288,7 @@ impl Cx<'_> {
             Target::NewFolder => hint(t.new_folder),
             Target::Back => hint(t.back),
             Target::SearchClear => hint(t.close),
+            Target::IconReset => hint(t.icon_reset),
             _ => None,
         }
     }
@@ -421,6 +425,7 @@ impl Cx<'_> {
                 | Target::IconChoice(_)
                 | Target::PictureChoice(_)
                 | Target::PickPicture
+                | Target::IconReset
                 | Target::ColorSpot
                 | Target::ColorHue
                 | Target::ColorField
@@ -470,6 +475,7 @@ impl Cx<'_> {
             Target::AskConfirm => self.confirm_delete(),
             Target::MenuItem(index) => self.pick(index),
             Target::IconChoice(index) => self.choose_icon(index),
+            Target::IconReset => self.reset_icon(),
             Target::PictureChoice(index) => {
                 if let (Some(Menu { kind: MenuKind::Icons(what), .. }), Some(name)) =
                     (self.s.menu.take(), self.s.pictures.get(index).cloned())
@@ -1745,6 +1751,23 @@ impl Cx<'_> {
                 choices.drain(..excess);
             }
         }
+        self.save();
+        self.keep();
+    }
+
+    /// Gives the folder back the icon it had before one was chosen: for a folder on
+    /// the panel the one that goes with its name, for a folder inside the plain one.
+    fn reset_icon(&mut self) {
+        let Some(Menu { kind: MenuKind::Icons(what), .. }) = self.s.menu.take() else { return };
+        match what {
+            IconFor::Tab(id) => {
+                if let Some(folder) = self.s.folder_mut(id) {
+                    (folder.icon, folder.own_icon, folder.picture) = (Icon::for_folder_name(&folder.title), false, None);
+                }
+            }
+            IconFor::Path(path) => self.s.icon_choices.retain(|choice| !same_path(&choice.path, &path)),
+        }
+        self.rest();
         self.save();
         self.keep();
     }
