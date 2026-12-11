@@ -609,13 +609,20 @@ fn autostart_command() -> Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
 }
 
-/// Whether Loftbar starts with Windows, from this very executable.
+/// Whether Loftbar starts with Windows, from this very executable. Installed from
+/// Microsoft Store, it is the package's startup task that starts it.
 pub fn autostart() -> bool {
+    if crate::package::packaged() {
+        return crate::package::startup_task_enabled();
+    }
     let stored = CURRENT_USER.open(RUN_KEY).and_then(|key| key.get_string(RUN_VALUE)).ok();
     stored.is_some() && stored == autostart_command().ok()
 }
 
 pub fn set_autostart(on: bool) -> Result<()> {
+    if crate::package::packaged() {
+        return crate::package::set_startup_task(on);
+    }
     let key = CURRENT_USER.create(RUN_KEY)?;
     if on {
         key.set_string(RUN_VALUE, &autostart_command()?)?;

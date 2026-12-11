@@ -72,6 +72,18 @@ jobs:
         shell: pwsh
         run: ./installer/try.ps1
 
+      # The package uploaded to Microsoft Store, with the identity Partner Center gave the
+      # app (Product management → Product identity), kept as repository variables. Until
+      # they are set, a release has no package. The Store signs the package itself.
+      - name: Build the Microsoft Store package
+        if: vars.MSIX_IDENTITY_NAME != ''
+        shell: pwsh
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: ./installer/msix.ps1
+
       - name: Describe and sign
         if: github.event_name == 'push'
         shell: bash
@@ -104,6 +116,8 @@ jobs:
         run: |
           # The description goes up with the files it describes: a release is not the
           # latest one until all of its files are there.
-          gh release create "$GITHUB_REF_NAME" dist/loftbar-setup.exe dist/loftbar.exe \
-            manifest/update.toml manifest/update.toml.sig \
+          files=(dist/loftbar-setup.exe dist/loftbar.exe manifest/update.toml manifest/update.toml.sig)
+          # The Store package, when there is one, is for uploading to Partner Center.
+          if [ -f dist/loftbar.msix ]; then files+=(dist/loftbar.msix); fi
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "Loftbar $VERSION" --generate-notes --verify-tag
