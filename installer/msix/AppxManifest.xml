@@ -2,6 +2,7 @@
 <!--
   The package Microsoft Store installs. installer/msix.ps1 fills in the {Placeholders}:
   the identity comes from Partner Center (Product identity), the version from Cargo.toml.
+  DisplayName is the name reserved in Partner Center, LoftBar: the Store refuses any other.
   The Store signs the package itself after certification: nothing here needs a certificate.
 -->
 <Package
@@ -14,7 +15,7 @@
   <Identity Name="{IdentityName}" Publisher="{Publisher}" Version="{Version}" ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Loftbar</DisplayName>
+    <DisplayName>LoftBar</DisplayName>
     <PublisherDisplayName>{PublisherDisplayName}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
     <Description>A folder panel for the Windows 11 desktop.</Description>
@@ -40,7 +41,7 @@
   <Applications>
     <Application Id="Loftbar" Executable="loftbar.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Loftbar"
+        DisplayName="LoftBar"
         Description="A folder panel for the Windows 11 desktop."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
@@ -48,7 +49,7 @@
       <Extensions>
         <!-- "Start with Windows" for the Store copy: see crates/platform/src/package.rs. -->
         <uap5:Extension Category="windows.startupTask" Executable="loftbar.exe" EntryPoint="Windows.FullTrustApplication">
-          <uap5:StartupTask TaskId="LoftbarStartup" Enabled="false" DisplayName="Loftbar" />
+          <uap5:StartupTask TaskId="LoftbarStartup" Enabled="false" DisplayName="LoftBar" />
         </uap5:Extension>
       </Extensions>
     </Application>
