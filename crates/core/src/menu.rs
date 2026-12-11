@@ -41,6 +41,8 @@ pub enum MenuAction {
     SetView(ViewMode),
     /// The family at this place in the list of fonts; none is the one Windows uses.
     SetFont(Option<usize>),
+    /// The family at this place among those fetched from Google Fonts.
+    SetGoogleFont(usize),
     ExportSettings,
     ImportSettings,
     ResetSettings,
@@ -94,6 +96,7 @@ pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
         MenuKind::Sort => Some(t.sort_by),
         MenuKind::View => Some(t.view),
         MenuKind::Fonts => Some(t.font),
+        MenuKind::GoogleFonts => Some(t.fonts_fetched),
         MenuKind::FontLink { .. } => Some(t.font_fetch),
         MenuKind::Icons(_) => Some(t.choose_icon),
         MenuKind::Colors { what: ColorFor::Icons, .. } => Some(t.icon_color),
@@ -145,6 +148,7 @@ pub fn menu_items(s: &AppState) -> Vec<MenuItem> {
         MenuKind::Sort => sort_menu(s),
         MenuKind::View => view_menu(s),
         MenuKind::Fonts => fonts_menu(s),
+        MenuKind::GoogleFonts => google_fonts_menu(s),
         MenuKind::FontLink { .. } => Vec::new(),
         MenuKind::SettingsActions => settings_menu(s),
         MenuKind::Icons(_) | MenuKind::Colors { .. } => Vec::new(),
@@ -289,9 +293,18 @@ fn sort_menu(s: &AppState) -> Vec<MenuItem> {
     items
 }
 
+fn google_fonts_menu(s: &AppState) -> Vec<MenuItem> {
+    let chosen = s.look.google_font.as_deref().filter(|_| s.look.google_fonts);
+    let named =
+        |(index, name): (usize, &String)| item(name, Icon::Globe, MenuAction::SetGoogleFont(index)).checked(chosen == Some(name.as_str()));
+    s.fonts_fetched.iter().enumerate().map(named).collect()
+}
+
 fn fonts_menu(s: &AppState) -> Vec<MenuItem> {
     let chosen = s.look.font.as_deref();
-    let standard = item(s.t().font_default, Icon::Text, MenuAction::SetFont(None)).checked(chosen.is_none());
+    // While a font from Google Fonts is in use, none of these is the one on screen.
+    let chosen = chosen.filter(|_| !s.look.google_fonts);
+    let standard = item(s.t().font_default, Icon::Text, MenuAction::SetFont(None)).checked(s.look.family().is_none());
     let named =
         |(index, name): (usize, &String)| item(name, Icon::Text, MenuAction::SetFont(Some(index))).checked(chosen == Some(name.as_str()));
     let mut items = vec![standard];

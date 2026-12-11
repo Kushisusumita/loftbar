@@ -61,10 +61,9 @@ pub struct AppState {
     /// The folders Windows itself keeps for the user: the profile, the desktop, the
     /// libraries. They can leave the list, and are never deleted from the disk.
     pub system_folders: Vec<PathBuf>,
-    /// The families the interface can be written in, by name, and those of them that
-    /// were fetched from Google Fonts.
+    /// The families installed in Windows, by name, and those fetched from Google Fonts.
     pub fonts: Vec<String>,
-    pub(crate) fonts_fetched: Vec<String>,
+    pub fonts_fetched: Vec<String>,
     /// A font is being fetched.
     pub font_busy: bool,
     /// The font the settings name was asked for once already in this run.
@@ -277,8 +276,10 @@ pub enum MenuKind {
     Icons(IconFor),
     /// How the folder window shows its entries.
     View,
-    /// The families the interface can be written in.
+    /// The families installed in Windows.
     Fonts,
+    /// The families fetched from Google Fonts.
+    GoogleFonts,
     /// A field for a Google Fonts link, or the name of a family there; `typing` is what
     /// it holds.
     FontLink {
@@ -743,10 +744,10 @@ pub enum Msg {
     Dismiss,
     /// Another application took the foreground.
     Deactivated,
-    /// The families of fonts there are: all of them by name, and those among them that
+    /// The families of fonts there are: those installed in Windows, and those that
     /// were fetched and are kept beside the settings.
     Fonts {
-        all: Vec<String>,
+        system: Vec<String>,
         fetched: Vec<String>,
     },
     /// Where the folders are that Windows itself keeps for the user.

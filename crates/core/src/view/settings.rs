@@ -38,6 +38,8 @@ const HEADING: TextStyle = TextStyle::new(13.0, Weight::Semibold);
 const ICON_LABEL_X: f32 = 32.0;
 /// The least width of the box a choice from a list is shown in.
 const CHOICE_MIN_W: f32 = 148.0;
+/// The button without words that may stand before a choice.
+const EXTRA: f32 = 36.0;
 /// Space, with a line through it, between the list and the rows that stay under it.
 const FOOTER_GAP: f32 = 9.0;
 /// How much quieter than its title a row's explanation is.
@@ -86,6 +88,9 @@ enum Control {
     Choice {
         key: ButtonKey,
         label: String,
+        /// A button without words that stands before the choice: what it does, its
+        /// icon, and whether what it started is still under way.
+        extra: Option<(ButtonKey, Icon, bool)>,
     },
     Folder {
         id: TabId,
@@ -193,15 +198,27 @@ fn look_rows(s: &AppState) -> Vec<Row> {
         Row::new(
             t.font,
             "",
-            Control::Choice { key: ButtonKey::Font, label: look.font.clone().unwrap_or_else(|| t.font_default.to_owned()) },
+            Control::Choice {
+                key: ButtonKey::Font,
+                label: look.font.clone().unwrap_or_else(|| t.font_default.to_owned()),
+                // The way back to the standard font, while another is in use.
+                extra: look.family().is_some().then_some((ButtonKey::FontReset, Icon::Undo, false)),
+            },
         )
         .icon(Icon::Text),
+        switch(t.font_fetch, if look.google_font.is_some() { "" } else { t.font_none_hint }, SwitchKey::GoogleFonts, look.google_fonts)
+            .enabled(look.google_font.is_some())
+            .icon(Icon::Globe),
         Row::new(
-            t.font_fetch,
+            t.fonts_fetched,
             t.font_fetch_note,
-            Control::Button { key: ButtonKey::FetchFont, icon: Icon::CloudDown, danger: false, busy: s.font_busy },
+            Control::Choice {
+                key: ButtonKey::GoogleFont,
+                label: look.google_font.clone().unwrap_or_else(|| t.font_none.to_owned()),
+                extra: Some((ButtonKey::FetchFont, Icon::CloudDown, s.font_busy)),
+            },
         )
-        .icon(Icon::Globe),
+        .icon(Icon::Archive),
         range(t.blur, RangeKey::Blur, look.blur.fraction(), format!("{} px", look.blur.get())).icon(Icon::Cloud),
         heading(t.section_panel),
         Row::new(
@@ -266,7 +283,8 @@ fn behavior_rows(s: &AppState) -> Vec<Row> {
 fn general_rows(s: &AppState) -> Vec<Row> {
     let (b, t) = (&s.behavior, s.t());
     vec![
-        Row::new(t.language, "", Control::Choice { key: ButtonKey::Language, label: s.language.label(t).to_owned() }).icon(Icon::Lang),
+        Row::new(t.language, "", Control::Choice { key: ButtonKey::Language, label: s.language.label(t).to_owned(), extra: None })
+            .icon(Icon::Lang),
         switch(t.autostart, "", SwitchKey::Autostart, s.toggles.autostart).icon(Icon::Power),
         switch(t.motion, "", SwitchKey::Motion, b.motion).icon(Icon::Zap),
         switch(t.toasts, t.toasts_hint, SwitchKey::Toasts, b.toasts).icon(Icon::Bell),
@@ -337,7 +355,10 @@ fn control_size(control: &Control, measure: &dyn TextMeasure) -> Size {
         Control::Swatches { colors, .. } => Size::new((colors.len() + 1) as f32 * (SWATCH + 10.0) - 10.0 + 8.0, SWATCH + 8.0),
         Control::Button { .. } => Size::new(ICON_BUTTON, ICON_BUTTON),
         // The name of the choice, and a chevron that says there are others.
-        Control::Choice { label, .. } => Size::new((text_w(label) + 50.0).max(CHOICE_MIN_W), 36.0),
+        Control::Choice { label, extra, .. } => {
+            let before = if extra.is_some() { EXTRA + 6.0 } else { 0.0 };
+            Size::new(before + (text_w(label) + 50.0).max(CHOICE_MIN_W), 36.0)
+        }
     }
 }
 
@@ -650,7 +671,23 @@ fn row(b: &mut Builder, index: usize, placed: &Placed, rect: Rect, clip: usize, 
                 None => b.part(&target, glyph, Paint::Icon { icon: *icon, color: ink, stroke: 1.7 }).opacity = fade,
             }
         }
-        Control::Choice { key, label } => {
+        Control::Choice { key, label, extra } => {
+            // The button that stands before the choice, then the choice in what is left.
+            let mut at = at;
+            if let Some((extra, icon, busy)) = extra {
+                let target = Target::Button(*extra);
+                let spot = Rect::new(at.x, at.y, EXTRA, at.h);
+                let glyph = spot.inset((spot.w - 20.0) / 2.0, (spot.h - 20.0) / 2.0);
+                match live.filter(|_| !*busy) {
+                    Some(clip) => {
+                        b.button(&target, spot, pal.control_radius, false, Some(clip));
+                        b.lifting_icon(&target, glyph, *icon, pal.fg2, 1.7);
+                    }
+                    None if *busy => b.part(&target, glyph, Paint::Icon { icon: Icon::Loader, color: pal.accent, stroke: 2.0 }).spin = true,
+                    None => b.part(&target, glyph, Paint::Icon { icon: *icon, color: pal.fg2, stroke: 1.7 }).opacity = fade,
+                }
+                at = Rect::new(at.x + EXTRA + 6.0, at.y, at.w - EXTRA - 6.0, at.h);
+            }
             let target = Target::Button(*key);
             b.part(&target, at, Paint::Fill { color: pal.well, radius: 8.0 }).opacity = fade;
             if let Some(clip) = live {

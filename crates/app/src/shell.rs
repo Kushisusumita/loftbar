@@ -640,19 +640,20 @@ impl Shell {
     /// Takes the fonts kept beside the settings as families to write in, and tells the
     /// reducer what families there are: those of Windows and those.
     fn reload_fonts(&mut self) {
-        let fetched = self.gfx.load_fonts(&fonts::kept(&self.paths.fonts));
-        let mut all = self.gfx.system_fonts();
-        all.extend(fetched.iter().cloned());
-        all.sort_by_key(|name| name.to_lowercase());
-        all.dedup();
+        let mut fetched = self.gfx.load_fonts(&fonts::kept(&self.paths.fonts));
+        let mut system = self.gfx.system_fonts();
+        for names in [&mut system, &mut fetched] {
+            names.sort_by_key(|name| name.to_lowercase());
+            names.dedup();
+        }
         self.redraw_all();
-        self.send(Msg::Fonts { all, fetched });
+        self.send(Msg::Fonts { system, fetched });
     }
 
     fn present(&mut self) {
         self.watch_folders();
         self.gfx.set_language(self.state.lang());
-        let family = self.state.look.font.clone();
+        let family = self.state.look.family().map(str::to_owned);
         loftbar_platform::set_edit_font(family.as_deref());
         if self.gfx.set_font(family.as_deref()) {
             self.redraw_all();

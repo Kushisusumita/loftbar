@@ -151,6 +151,7 @@ pub enum SwitchKey {
     MindMonitors,
     Counts,
     Toasts,
+    GoogleFonts,
     ViewButton,
     SearchButton,
     SortButton,
@@ -201,6 +202,10 @@ pub enum ButtonKey {
     Font,
     /// Opens the field a Google Fonts link is put into.
     FetchFont,
+    /// Gives back the standard font.
+    FontReset,
+    /// Opens the choice among the fonts fetched from Google Fonts.
+    GoogleFont,
     NewPanelFolder,
     PickFolder,
     /// Check for updates, or install the one found.

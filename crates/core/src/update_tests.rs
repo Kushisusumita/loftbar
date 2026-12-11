@@ -1335,21 +1335,64 @@ fn the_tint_and_the_accent_can_be_any_colour_and_a_colour_on_offer_takes_its_pla
 }
 
 #[test]
-fn the_interface_can_be_written_in_any_font_there_is() {
+fn the_interface_can_be_written_in_any_font_of_windows_and_given_the_standard_one_back() {
     let mut app = App::new();
-    app.send(Msg::Fonts { all: vec!["Arial".into(), "Inter".into(), "Tahoma".into()], fetched: vec!["Inter".into()] });
+    app.send(Msg::Fonts { system: vec!["Arial".into(), "Tahoma".into()], fetched: vec!["Inter".into()] });
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Look));
+    let settings = |app: &App| view::settings::build(&app.s, &MonoMeasure).expect("settings").scene;
+    assert!(!settings(&app).has_hit(&Target::Button(ButtonKey::FontReset)), "the standard font: nothing to give back");
+
+    app.click(Target::Button(ButtonKey::Font));
+    assert_eq!(menu_items(&app.s).len(), 3, "the standard one, and every family of Windows");
+    app.pick("Tahoma");
+    assert_eq!(app.s.config().look.family(), Some("Tahoma"));
+    assert!(settings(&app).has_hit(&Target::Button(ButtonKey::FontReset)));
+    app.pointer(PointerKind::Enter, Target::Button(ButtonKey::FontReset));
+    app.send(Msg::Timer(TimerId::Tip));
+    assert!(matches!(app.s.tip, Some(Tip::Hint { text: "Вернуть стандартный шрифт", .. })));
+
+    app.click(Target::Button(ButtonKey::FontReset));
+    assert_eq!((app.s.look.family(), app.s.look.font.clone()), (None, None));
+    assert!(app.saved() && app.s.tip.is_none());
+}
+
+#[test]
+fn a_font_from_google_fonts_is_switched_on_and_off_and_chosen_among_those_fetched() {
+    let mut app = App::new();
+    app.send(Msg::Fonts { system: vec!["Tahoma".into()], fetched: Vec::new() });
     app.click(Target::Gear);
     app.click(Target::SettingsTab(SettingsTab::Look));
     app.click(Target::Button(ButtonKey::Font));
-    assert_eq!(menu_items(&app.s).len(), 4, "the standard one, and every family");
     app.pick("Tahoma");
-    assert_eq!((app.s.config().look.font.as_deref(), app.s.config().look.font_fetched), (Some("Tahoma"), false));
-    app.click(Target::Button(ButtonKey::Font));
+    app.click(Target::Switch(SwitchKey::GoogleFonts));
+    assert!(!app.s.look.google_fonts, "nothing was fetched: there is nothing to switch on");
+    app.click(Target::Button(ButtonKey::GoogleFont));
+    assert!(app.s.menu.is_none(), "and nothing to choose from");
+
+    // A font arrives: it is the one in use, and the one of Windows waits behind it.
+    app.send(Msg::Fonts { system: vec!["Tahoma".into()], fetched: vec!["Caveat".into(), "Inter".into()] });
+    app.send(Msg::FontFetched(Ok("Caveat".into())));
+    assert_eq!((app.s.look.family(), app.s.look.font.as_deref()), (Some("Caveat"), Some("Tahoma")));
+
+    app.click(Target::Switch(SwitchKey::GoogleFonts));
+    assert_eq!(app.s.look.family(), Some("Tahoma"), "switched off: as it was before");
+    app.click(Target::Switch(SwitchKey::GoogleFonts));
+    assert_eq!(app.s.look.family(), Some("Caveat"), "and on again: the one chosen last");
+
+    app.click(Target::Button(ButtonKey::GoogleFont));
+    assert_eq!(menu_items(&app.s).len(), 2, "every font that was fetched");
     app.pick("Inter");
-    assert_eq!((app.s.look.font.as_deref(), app.s.look.font_fetched), (Some("Inter"), true), "one that was fetched is known as such");
+    assert_eq!((app.s.config().look.google_font.as_deref(), app.s.config().look.google_fonts), (Some("Inter"), true));
+
+    // The standard font is given back whole: the switch goes off with it, the fonts stay.
+    app.click(Target::Button(ButtonKey::FontReset));
+    assert_eq!((app.s.look.family(), app.s.look.google_fonts, app.s.look.google_font.as_deref()), (None, false, Some("Inter")));
+    // One of Windows' own chosen while a fetched one is in use takes its place.
+    app.click(Target::Switch(SwitchKey::GoogleFonts));
     app.click(Target::Button(ButtonKey::Font));
-    app.pick("Стандартный");
-    assert_eq!((app.s.look.font.clone(), app.s.look.font_fetched), (None, false));
+    app.pick("Tahoma");
+    assert_eq!((app.s.look.family(), app.s.look.google_fonts), (Some("Tahoma"), false));
 }
 
 #[test]
@@ -1365,9 +1408,9 @@ fn a_font_is_fetched_from_google_fonts_by_a_link_typed_into_a_field() {
     app.click(Target::Button(ButtonKey::FetchFont));
     assert!(app.s.menu.is_none(), "one font at a time");
 
-    app.send(Msg::Fonts { all: vec!["Inter".into()], fetched: vec!["Inter".into()] });
+    app.send(Msg::Fonts { system: Vec::new(), fetched: vec!["Inter".into()] });
     app.send(Msg::FontFetched(Ok("Inter".into())));
-    assert_eq!((app.s.look.font.as_deref(), app.s.look.font_fetched, app.s.font_busy), (Some("Inter"), true, false));
+    assert_eq!((app.s.look.family(), app.s.look.google_fonts, app.s.font_busy), (Some("Inter"), true, false));
     assert_eq!(app.toast_text(), "Шрифт установлен: Inter");
     assert!(app.saved());
 
@@ -1381,19 +1424,20 @@ fn a_font_is_fetched_from_google_fonts_by_a_link_typed_into_a_field() {
 #[test]
 fn settings_from_another_machine_have_their_font_fetched_again_once() {
     let mut cfg = Config::default();
-    (cfg.look.font, cfg.look.font_fetched) = (Some("Inter".into()), true);
+    (cfg.look.google_font, cfg.look.google_fonts) = (Some("Inter".into()), true);
     let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
-    let asked = app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() });
+    let asked = app.send(Msg::Fonts { system: vec!["Arial".into()], fetched: Vec::new() });
     assert_eq!(asked, vec![Effect::FetchFont("Inter".into())]);
     app.send(Msg::FontFetched(Err(Failure::FontNotFetched)));
-    assert!(app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() }).is_empty(), "asked once, not at every turn");
-    assert_eq!(app.s.look.font.as_deref(), Some("Inter"), "the choice is kept for when the font can be had");
+    assert!(app.send(Msg::Fonts { system: vec!["Arial".into()], fetched: Vec::new() }).is_empty(), "asked once, not at every turn");
+    assert_eq!(app.s.look.google_font.as_deref(), Some("Inter"), "the choice is kept for when the font can be had");
 
-    // A font of the system that is missing here is nobody's to fetch.
+    // A font of Windows that is missing here is nobody's to fetch; nor is one from
+    // Google Fonts that is switched off.
     let mut cfg = Config::default();
-    cfg.look.font = Some("Some Corporate Sans".into());
+    (cfg.look.font, cfg.look.google_font) = (Some("Some Corporate Sans".into()), Some("Inter".into()));
     let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
-    assert!(app.send(Msg::Fonts { all: vec!["Arial".into()], fetched: Vec::new() }).is_empty());
+    assert!(app.send(Msg::Fonts { system: vec!["Arial".into()], fetched: Vec::new() }).is_empty());
 }
 
 #[test]
@@ -2453,6 +2497,8 @@ fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is
         rect: Rect::default(),
     }));
     assert_eq!(app.s.look.position, Position::Top, "the left edge is closed");
+    // The row lies below what a low screen shows of the tab at first.
+    app.s.screen = Size::new(1440.0, 1400.0);
     let scene = view::settings::build(&app.s, &MonoMeasure).expect("open").scene;
     assert!(!scene.has_hit(&Target::Seg(SegKey::Position, 1)) && scene.has_hit(&Target::Seg(SegKey::Position, 2)));
     assert!(scene.has_text("за недоступным краем — другой монитор"));

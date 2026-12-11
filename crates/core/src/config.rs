@@ -287,15 +287,33 @@ pub struct Look {
     /// An accent of the user's own; it takes the place of `accent`.
     pub accent_own: Option<Hex>,
     pub icon_color: IconColor,
-    /// The family the interface is written in; none is the one Windows writes its own in.
+    /// The family of those installed in Windows that the interface is written in; none
+    /// is the one Windows writes its own in.
     pub font: Option<String>,
-    /// The family came from Google Fonts, and can be fetched again where it is missing.
+    /// The family from Google Fonts chosen last. It can be fetched again where it is
+    /// missing.
+    pub google_font: Option<String>,
+    /// The interface is written in `google_font`, not in `font`.
+    pub google_fonts: bool,
+    /// Settings written by 0.1.0 and 0.1.1 kept a fetched family in `font` and said so
+    /// here. Read, turned into the two fields above, and never written.
+    #[serde(skip_serializing)]
     pub font_fetched: bool,
     pub bar_opacity: BarOpacity,
     pub win_opacity: WinOpacity,
     pub blur: Blur,
     pub radius: Radius,
     pub bar_height: BarHeight,
+}
+
+impl Look {
+    /// The family the interface is written in: the one from Google Fonts while that is
+    /// switched on, else the one chosen among Windows' own, else none, which is the
+    /// standard one.
+    pub fn family(&self) -> Option<&str> {
+        let google = self.google_font.as_deref().filter(|_| self.google_fonts);
+        google.or(self.font.as_deref())
+    }
 }
 
 impl Default for Look {
@@ -311,6 +329,8 @@ impl Default for Look {
             accent_own: None,
             icon_color: IconColor::default(),
             font: None,
+            google_font: None,
+            google_fonts: false,
             font_fetched: false,
             // The System theme starts as frosted as the taskbar it follows.
             bar_opacity: BarOpacity::new(82),
@@ -504,8 +524,14 @@ impl Config {
         }
         let mut config: Config = toml::from_str(text).map_err(|e| ConfigError::Syntax(e.message().to_owned()))?;
         // A family is a short name, whatever the file says.
-        config.look.font = config.look.font.take().filter(|name| is_font_name(name));
-        config.look.font_fetched &= config.look.font.is_some();
+        let look = &mut config.look;
+        look.font = look.font.take().filter(|name| is_font_name(name));
+        look.google_font = look.google_font.take().filter(|name| is_font_name(name));
+        if std::mem::take(&mut look.font_fetched) && look.google_font.is_none() {
+            look.google_font = look.font.take();
+            look.google_fonts = true;
+        }
+        look.google_fonts &= look.google_font.is_some();
         if config.schema < SCHEMA {
             config.forget_icons_nobody_chose();
             config.schema = SCHEMA;
@@ -536,15 +562,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_font_is_kept_by_its_name_and_a_name_that_cannot_be_one_is_dropped() {
+    fn fonts_are_kept_by_name_and_a_name_that_cannot_be_one_is_dropped() {
         let mut cfg = Config::default();
-        (cfg.look.font, cfg.look.font_fetched) = (Some("Open Sans".into()), true);
-        let back = Config::from_toml(&cfg.to_toml()).expect("read back");
-        assert_eq!((back.look.font.as_deref(), back.look.font_fetched), (Some("Open Sans"), true));
-        let long = format!("[look]\nfont = \"{}\"\nfont_fetched = true", "x".repeat(65));
+        (cfg.look.font, cfg.look.google_font, cfg.look.google_fonts) = (Some("Tahoma".into()), Some("Open Sans".into()), true);
+        let text = cfg.to_toml();
+        assert!(!text.contains("font_fetched"), "the old flag is never written: {text}");
+        let back = Config::from_toml(&text).expect("read back");
+        assert_eq!(back.look.family(), Some("Open Sans"), "the one from Google Fonts while that is switched on");
+        assert_eq!((back.look.font.as_deref(), back.look.google_fonts), (Some("Tahoma"), true));
+
+        let long = format!("[look]\ngoogle_font = \"{}\"\ngoogle_fonts = true", "x".repeat(65));
         let read = Config::from_toml(&long).expect("still settings");
-        assert_eq!((read.look.font, read.look.font_fetched), (None, false));
+        assert_eq!((read.look.google_font.clone(), read.look.google_fonts, read.look.family()), (None, false, None));
         assert!(!is_font_name("") && !is_font_name(" Inter") && !is_font_name("In\nter") && is_font_name("Noto Sans JP"));
+    }
+
+    #[test]
+    fn settings_of_an_earlier_version_keep_their_fetched_font() {
+        let old = Config::from_toml("[look]\nfont = \"Inter\"\nfont_fetched = true").expect("settings of 0.1.1");
+        assert_eq!((old.look.font.clone(), old.look.google_font.as_deref(), old.look.google_fonts), (None, Some("Inter"), true));
+        assert!(!old.look.font_fetched);
+        let plain = Config::from_toml("[look]\nfont = \"Tahoma\"").expect("settings of 0.1.1");
+        assert_eq!((plain.look.family(), plain.look.google_fonts), (Some("Tahoma"), false));
     }
 
     #[test]

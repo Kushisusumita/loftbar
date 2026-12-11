@@ -180,13 +180,13 @@ impl Cx<'_> {
                 self.s.settings = None;
             }
             Msg::SystemFolders(folders) => self.s.system_folders = folders,
-            Msg::Fonts { all, fetched } => {
-                (self.s.fonts, self.s.fonts_fetched) = (all, fetched);
+            Msg::Fonts { system, fetched } => {
+                (self.s.fonts, self.s.fonts_fetched) = (system, fetched);
                 self.want_font();
             }
             Msg::FontFetched(Ok(family)) if is_font_name(&family) => {
                 self.s.font_busy = false;
-                (self.s.look.font, self.s.look.font_fetched) = (Some(family.clone()), true);
+                (self.s.look.google_font, self.s.look.google_fonts) = (Some(family.clone()), true);
                 self.toast(fill(self.s.t().toast_font, &[&family]), None);
                 self.save();
             }
@@ -289,6 +289,8 @@ impl Cx<'_> {
             Target::Back => hint(t.back),
             Target::SearchClear => hint(t.close),
             Target::IconReset => hint(t.icon_reset),
+            Target::Button(ButtonKey::FontReset) => hint(t.font_reset),
+            Target::Button(ButtonKey::FetchFont) => hint(t.font_fetch_add),
             _ => None,
         }
     }
@@ -1456,7 +1458,7 @@ impl Cx<'_> {
     /// settings brought from another machine. It is fetched again, once.
     fn want_font(&mut self) {
         let look = &self.s.look;
-        let missing = look.font.as_ref().filter(|name| look.font_fetched && !self.s.fonts.contains(name)).cloned();
+        let missing = look.google_font.as_ref().filter(|name| look.google_fonts && !self.s.fonts_fetched.contains(name)).cloned();
         if let Some(family) = missing.filter(|_| !self.s.font_busy && !self.s.font_asked) {
             (self.s.font_busy, self.s.font_asked) = (true, true);
             self.out.push(Effect::FetchFont(family));
@@ -1710,10 +1712,16 @@ impl Cx<'_> {
             MenuAction::SortBy(by) => self.sort_by(by, self.s.behavior.sort_desc),
             MenuAction::SortDescending(descending) => self.sort_by(self.s.behavior.sort, descending),
             MenuAction::SetFont(choice) => {
-                let family = choice.and_then(|index| self.s.fonts.get(index).cloned());
-                self.s.look.font_fetched = family.as_ref().is_some_and(|name| self.s.fonts_fetched.contains(name));
-                self.s.look.font = family;
+                // One of Windows' own was asked for: the one from Google Fonts steps aside.
+                self.s.look.font = choice.and_then(|index| self.s.fonts.get(index).cloned());
+                self.s.look.google_fonts = false;
                 self.save();
+            }
+            MenuAction::SetGoogleFont(index) => {
+                if let Some(family) = self.s.fonts_fetched.get(index).cloned() {
+                    (self.s.look.google_font, self.s.look.google_fonts) = (Some(family), true);
+                    self.save();
+                }
             }
             MenuAction::SetView(view) => {
                 self.s.behavior.view = view;
@@ -1906,6 +1914,12 @@ impl Cx<'_> {
             SwitchKey::Gear => self.flip_behavior(|b| b.gear = !b.gear),
             SwitchKey::Counts => self.flip_behavior(|b| b.counts = !b.counts),
             SwitchKey::Toasts => self.flip_behavior(|b| b.toasts = !b.toasts),
+            // Off, the interface is written again in what it was written in before.
+            SwitchKey::GoogleFonts => {
+                let look = &mut self.s.look;
+                look.google_fonts = !look.google_fonts && look.google_font.is_some();
+                self.save();
+            }
             SwitchKey::ViewButton => self.flip_behavior(|b| b.view_button = !b.view_button),
             SwitchKey::SearchButton => self.flip_behavior(|b| b.search_button = !b.search_button),
             SwitchKey::SortButton => self.flip_behavior(|b| b.sort_button = !b.sort_button),
@@ -2012,6 +2026,15 @@ impl Cx<'_> {
         match key {
             ButtonKey::Language => self.open_menu(MenuKind::Languages, Anchor::Under(at)),
             ButtonKey::Font => self.open_menu(MenuKind::Fonts, Anchor::Under(at)),
+            ButtonKey::GoogleFont if !self.s.fonts_fetched.is_empty() => self.open_menu(MenuKind::GoogleFonts, Anchor::Under(at)),
+            ButtonKey::GoogleFont => {}
+            // Back to how it was before any font was chosen: the standard one, and the
+            // one from Google Fonts switched off. The fonts fetched stay to choose from.
+            ButtonKey::FontReset => {
+                (self.s.look.font, self.s.look.google_fonts) = (None, false);
+                self.rest();
+                self.save();
+            }
             ButtonKey::FetchFont if !self.s.font_busy => self.open_menu(MenuKind::FontLink { typing: String::new() }, Anchor::Under(at)),
             ButtonKey::FetchFont => {}
             ButtonKey::NewPanelFolder => self.new_panel_folder(),
