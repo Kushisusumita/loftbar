@@ -542,6 +542,19 @@ pub fn keep_picture(source: &Path, dir: &Path) -> io::Result<String> {
     Ok(name)
 }
 
+/// Deletes one of the user's own pictures from `dir`, the folder they are kept in. Only
+/// a name the program itself gives its pictures is taken, so nothing else can be reached
+/// through this; a picture that is already gone is no error.
+pub fn delete_picture(dir: &Path, name: &str) -> io::Result<()> {
+    if !is_picture_name(name) {
+        return Err(refuse("not the name of a kept picture"));
+    }
+    match fs::remove_file(dir.join(name)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// The pictures kept in `dir`, by name, in the order they were added.
 pub fn pictures(dir: &Path) -> Vec<String> {
     let Ok(items) = fs::read_dir(dir) else { return Vec::new() };
@@ -845,6 +858,25 @@ mod tests {
         assert_eq!(loftbar_platform::dir_id(&found), Some(id));
         fs::remove_dir(&new).expect("removed");
         assert_eq!(moved_to(&old, id), None);
+    }
+
+    #[test]
+    fn a_kept_picture_is_deleted_by_its_name_and_nothing_else_can_be() {
+        let tmp = TempDir::new("pictures-deleted");
+        let kept = tmp.path().join("data").join("icons");
+        let chosen = tmp.file("downloads/logo.png", "pixels");
+        let name = keep_picture(&chosen, &kept).expect("taken in");
+        let settings = tmp.file("data/config.toml", "settings");
+
+        for outside in ["..\\config.toml", "../config.toml", "config.toml", ""] {
+            assert!(delete_picture(&kept, outside).is_err(), "{outside:?}");
+        }
+        assert!(settings.is_file() && kept.join(&name).is_file(), "nothing was touched");
+
+        delete_picture(&kept, &name).expect("deleted");
+        assert!(!kept.join(&name).exists() && pictures(&kept).is_empty());
+        assert!(chosen.is_file(), "the file the user once chose is not ours to delete");
+        delete_picture(&kept, &name).expect("gone already: nothing to complain of");
     }
 
     #[test]

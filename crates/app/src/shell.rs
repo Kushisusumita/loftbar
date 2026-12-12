@@ -511,6 +511,7 @@ impl Shell {
                     None => self.inbox.push_back(Msg::PictureKept(Ok(None))),
                 }
             }
+            Effect::DeletePicture(name) => self.worker.send(Job::DeletePicture(name)),
             Effect::Properties(path) => {
                 self.present();
                 if let Err(error) = loftbar_platform::properties(&path) {

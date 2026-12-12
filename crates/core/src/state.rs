@@ -424,6 +424,9 @@ pub enum Confirm {
     Quit,
     /// Delete a folder's directory from the disk, into the Recycle Bin.
     DeleteFolder(TabId),
+    /// Delete one of the user's own pictures, by its place among them. Asked over the
+    /// icon picker, which stays open under the question.
+    DeletePicture(usize),
 }
 
 /// A folder on its way to a new place in the order.
@@ -877,6 +880,8 @@ pub enum Effect {
     Reveal(PathBuf),
     /// Ask for a picture file to add to the user's own.
     PickPicture,
+    /// Delete the picture of the user's own that is kept under this name.
+    DeletePicture(String),
     /// Open the window in which Windows tells all it knows about a file or folder.
     Properties(PathBuf),
     /// Look below `dir` for entries whose names contain `query`. A search still running

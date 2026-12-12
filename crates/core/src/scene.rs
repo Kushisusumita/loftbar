@@ -145,6 +145,9 @@ pub enum HoverKind {
     Press,
     /// Rises and grows on hover, shrinks on press.
     Lift,
+    /// Invisible until the owner is hovered, and then grows into its place: a small thing
+    /// that turns up on another.
+    Pop,
 }
 
 #[derive(Clone, Debug, PartialEq)]

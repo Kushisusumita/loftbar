@@ -50,6 +50,8 @@ pub enum Target {
     IconChoice(usize),
     /// One of the user's own pictures, in the icon picker.
     PictureChoice(usize),
+    /// The cross on one of the user's own pictures: takes the picture away for good.
+    PictureDelete(usize),
     /// Asks for a picture file to add to the user's own.
     PickPicture,
     /// Gives back the icon a folder had before one was chosen for it.

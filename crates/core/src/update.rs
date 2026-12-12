@@ -275,7 +275,7 @@ impl Cx<'_> {
         let s = &*self.s;
         // A menu takes the pointer for itself; of what is in a menu, only a button
         // without words says what it does.
-        let in_menu = matches!(target, Target::IconReset);
+        let in_menu = matches!(target, Target::IconReset | Target::PictureDelete(_));
         if (s.menu.is_some() && !in_menu) || s.confirm.is_some() || s.drag.is_some() {
             return None;
         }
@@ -291,6 +291,7 @@ impl Cx<'_> {
             Target::Back => hint(t.back),
             Target::SearchClear => hint(t.close),
             Target::IconReset => hint(t.icon_reset),
+            Target::PictureDelete(_) => hint(t.picture_delete),
             Target::Button(ButtonKey::FontReset) => hint(t.font_reset),
             Target::Button(ButtonKey::FetchFont) => hint(t.font_fetch_add),
             _ => None,
@@ -418,7 +419,9 @@ impl Cx<'_> {
 
     fn click(&mut self, p: Pointer) {
         // A question and an open menu are modal: a click anywhere else only closes them.
-        if self.s.confirm.is_some() && !matches!(p.target, Target::Confirm | Target::ConfirmYes | Target::ConfirmNo) {
+        // A question may lie over the menu it was asked from, and is answered first.
+        let on_question = matches!(p.target, Target::Confirm | Target::ConfirmYes | Target::ConfirmNo);
+        if self.s.confirm.is_some() && !on_question {
             self.s.confirm = None;
             return;
         }
@@ -428,6 +431,7 @@ impl Cx<'_> {
                 | Target::Menu
                 | Target::IconChoice(_)
                 | Target::PictureChoice(_)
+                | Target::PictureDelete(_)
                 | Target::PickPicture
                 | Target::IconReset
                 | Target::ColorSpot
@@ -435,7 +439,7 @@ impl Cx<'_> {
                 | Target::ColorField
                 | Target::ScrollBar(_)
         );
-        if self.s.menu.is_some() && !in_menu {
+        if self.s.menu.is_some() && !in_menu && !on_question {
             self.s.menu = None;
             return;
         }
@@ -487,6 +491,7 @@ impl Cx<'_> {
                     self.wear_picture(what, name);
                 }
             }
+            Target::PictureDelete(index) => self.ask_to_delete_picture(index),
             Target::PickPicture => {
                 if let Some(Menu { kind: MenuKind::Icons(what), .. }) = self.s.menu.take() {
                     self.s.picture_for = Some(what);
@@ -1782,6 +1787,34 @@ impl Cx<'_> {
         self.keep();
     }
 
+    /// Asks whether one of the user's own pictures is to go. The picker stays open under
+    /// the question: it is where the answer will show.
+    fn ask_to_delete_picture(&mut self, index: usize) {
+        let picking = matches!(self.s.menu, Some(Menu { kind: MenuKind::Icons(_), .. }));
+        if picking && index < self.s.pictures.len() {
+            self.rest();
+            self.s.confirm = Some(Confirm::DeletePicture(index));
+        }
+    }
+
+    /// Takes one of the user's own pictures away for good. Every folder that wore it
+    /// goes back to the icon it had before.
+    fn delete_picture(&mut self, index: usize) {
+        if index >= self.s.pictures.len() {
+            return;
+        }
+        let name = self.s.pictures.remove(index);
+        let worn = |picture: &Option<String>| picture.as_deref() == Some(name.as_str());
+        for folder in self.s.folders.iter_mut().filter(|folder| worn(&folder.picture)) {
+            folder.picture = None;
+        }
+        // A folder inside remembers nothing but the picture: without it, it is a plain one.
+        self.s.icon_choices.retain(|choice| !worn(&choice.picture));
+        self.out.push(Effect::DeletePicture(name));
+        self.save();
+        self.keep();
+    }
+
     fn choose_icon(&mut self, index: usize) {
         let Some(Menu { kind: MenuKind::Icons(what), .. }) = self.s.menu.take() else { return };
         let Some(icon) = Icon::FOLDER.get(index).copied() else { return };
@@ -1868,6 +1901,7 @@ impl Cx<'_> {
                     self.out.push(Effect::Fs(FsRequest::Recycle { path }));
                 }
             }
+            Some(Confirm::DeletePicture(index)) => self.delete_picture(index),
             None => {}
         }
     }
