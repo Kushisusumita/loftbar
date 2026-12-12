@@ -58,6 +58,9 @@ impl Tween {
 
 const HOVER_MS: u64 = 150;
 const LIFT_MS: u64 = 220;
+const POP_MS: u64 = 200;
+/// How small a thing that pops up is before it does, against its full size.
+const POP_FROM: f32 = 0.5;
 const GLIDE_MS: u64 = 220;
 const FLASH_MS: u64 = 1100;
 /// One turn of something that spins while work is under way.
@@ -543,7 +546,7 @@ impl Renderer {
     fn is_active(&self, owner: &Target, kind: HoverKind) -> bool {
         let hovering = |t: &Option<Target>| t.as_ref().is_some_and(|t| t == owner || self.parents.get(t) == Some(owner));
         match kind {
-            HoverKind::Highlight => hovering(&self.hovered),
+            HoverKind::Highlight | HoverKind::Pop => hovering(&self.hovered),
             HoverKind::Press => self.pressed.as_ref() == Some(owner),
             HoverKind::Lift => hovering(&self.hovered) || self.pressed.as_ref() == Some(owner),
         }
@@ -552,7 +555,7 @@ impl Renderer {
     /// Opacity a node rests at, given what the pointer is doing.
     fn resting_opacity(&self, node: &Node) -> f32 {
         match &node.hover {
-            Some((owner, kind @ (HoverKind::Highlight | HoverKind::Press))) if !self.is_active(owner, *kind) => 0.0,
+            Some((owner, kind @ (HoverKind::Highlight | HoverKind::Press | HoverKind::Pop))) if !self.is_active(owner, *kind) => 0.0,
             _ => node.opacity,
         }
     }
@@ -610,9 +613,15 @@ impl Renderer {
             Paint::FileIcon { .. } if arrived => motion.scalar(&visual, "Opacity", Some(0.0), opacity, Tween::new(150, Ease::Linear))?,
             _ => {}
         }
-        if matches!(node.hover, Some((_, HoverKind::Lift))) {
+        if matches!(node.hover, Some((_, HoverKind::Lift | HoverKind::Pop))) {
             let size = self.size_px(node.rect.size());
             visual.SetCenterPoint(Vector3::new(size.x / 2.0, size.y / 2.0, 0.0))?;
+        }
+        if let Some((owner, HoverKind::Pop)) = &node.hover
+            && !self.is_active(owner, HoverKind::Pop)
+        {
+            // Small while out of sight, so that it has something to grow from.
+            visual.SetScale(uniform(POP_FROM))?;
         }
         if node.spin {
             self.spin(motion, &visual, self.size_px(node.rect.size()))?;
@@ -792,6 +801,11 @@ impl Renderer {
                     let to = if now { held.node.opacity } else { 0.0 };
                     motion.scalar(&held.visual, "Opacity", None, to, Tween::new(HOVER_MS, Ease::Linear))?;
                 }
+                HoverKind::Pop if was != now => {
+                    let (opacity, scale, ease) = if now { (held.node.opacity, 1.0, Ease::Springy) } else { (0.0, POP_FROM, Ease::In) };
+                    motion.scalar(&held.visual, "Opacity", None, opacity, Tween::new(HOVER_MS, Ease::Linear))?;
+                    motion.vector(&held.visual, "Scale", None, uniform(scale), Tween::new(POP_MS, ease))?;
+                }
                 HoverKind::Lift => {
                     let pressed = self.pressed.as_ref() == Some(owner);
                     let (rise, grow) = if pressed {
@@ -805,7 +819,7 @@ impl Renderer {
                     motion.vector(&held.visual, "Offset", None, to, Tween::new(LIFT_MS, Ease::Standard))?;
                     motion.vector(&held.visual, "Scale", None, uniform(grow), Tween::new(LIFT_MS, Ease::Standard))?;
                 }
-                HoverKind::Highlight | HoverKind::Press => {}
+                HoverKind::Highlight | HoverKind::Press | HoverKind::Pop => {}
             }
         }
         Ok(())

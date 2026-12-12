@@ -52,6 +52,8 @@ pub enum Job {
     Fs(FsRequest),
     /// Take a picture file the user chose in among their own.
     KeepPicture(PathBuf),
+    /// Delete the picture of the user's own that is kept under this name.
+    DeletePicture(String),
     /// Write this text as the settings file.
     Save(String),
     /// Write the settings to a file the user chose.
@@ -367,6 +369,13 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
             // A file that is not a usable picture is said to be just that.
             if error.kind() == io::ErrorKind::InvalidInput { Failure::NotAPicture } else { files::explain(&error) }
         }))),
+        Job::DeletePicture(name) => {
+            // Nothing wears it any more; a file that stayed behind is only said in the log.
+            if let Err(error) = files::delete_picture(&paths.pictures, &name) {
+                log::error(&format!("a picture was not deleted: {error}"));
+            }
+            None
+        }
         Job::Save(text) => {
             let saved = fs::create_dir_all(&paths.data).and_then(|()| write_atomically(&paths.config, &text));
             if let Err(error) = saved {

@@ -21,6 +21,9 @@ const EDGE: f32 = 4.0;
 
 const ICON_COLUMNS: usize = 10;
 const ICON_CELL: f32 = 36.0;
+/// Across the round mark in the corner of one of the user's own pictures that takes the
+/// picture away.
+const BADGE: f32 = 16.0;
 /// About eleven rows; the rest of the set is a turn of the wheel away.
 const ICONS_MAX_H: f32 = 440.0;
 
@@ -259,6 +262,19 @@ fn icon_grid(b: &mut Builder, s: &AppState, current: Icon, worn: Option<&str>, l
         b.button(&target, cell.inset(1.0, 1.0), pal.control_radius, worn == Some(name.as_str()), Some(clip));
         let picture = Paint::FileIcon { path: s.picture_path(name), fallback: Icon::Img, color: pal.fg2, thumb: true };
         b.part(&target, cell.inset(6.0, 6.0), picture).hover = Some((target.clone(), HoverKind::Lift));
+        // On its corner, the mark that takes the picture away: a cross on a ground of its
+        // own, so that it reads on any picture. It pops up when the pointer comes onto the
+        // picture, and lights up under the pointer as any button does.
+        let delete = Target::PictureDelete(index);
+        let spot = Rect::new(cell.right() - BADGE, cell.y, BADGE, BADGE);
+        let pops = Some((target.clone(), HoverKind::Pop));
+        b.part(&delete, spot, Paint::Fill { color: pal.field(), radius: BADGE / 2.0 }).hover = pops.clone();
+        b.button(&delete, spot, BADGE / 2.0, false, Some(clip));
+        if let Some(hit) = b.last_hit() {
+            hit.parent = Some(target.clone());
+        }
+        // The cross takes the middle half of an icon's box.
+        b.part(&delete, spot, Paint::Icon { icon: Icon::Close, color: pal.fg, stroke: 2.6 }).hover = pops;
         b.end_group();
     }
     let rule = Rect::new(list.x + 8.0, list.y - scroll + own_pictures_height(s) - RULE_H + 4.0, lane - 16.0, 1.0);
@@ -385,6 +401,7 @@ mod tests {
     use crate::geom::Point;
     use crate::i18n::Lang;
     use crate::model::TabId;
+    use crate::scene::Node;
     use crate::scene::testing::MonoMeasure;
     use crate::state::{Menu, MenuKind};
 
@@ -405,6 +422,33 @@ mod tests {
     fn with_menu(mut s: AppState, kind: MenuKind, anchor: Anchor) -> AppState {
         s.menu = Some(Menu { kind, anchor, scroll: 0.0, cursor: None });
         s
+    }
+
+    #[test]
+    fn a_picture_of_ones_own_has_a_cross_that_pops_up_under_the_pointer() {
+        let mut s = state(1);
+        s.pictures = vec!["0123456789abcdef.png".into()];
+        let s = with_menu(s, MenuKind::Icons(IconFor::Tab(TabId(0))), Anchor::At(Point::new(300.0, 200.0)));
+        let scene = build(&s, &MonoMeasure).expect("the icons").scene;
+        let (picture, cross) = (Target::PictureChoice(0), Target::PictureDelete(0));
+
+        // On the upper right corner of the picture, and on it the pointer is still on the
+        // picture.
+        let (cell, spot) = (scene.hit_rect(&picture), scene.hit_rect(&cross));
+        let (right, top) = (spot.right() - cell.right(), spot.y - cell.y);
+        assert!(right.abs() <= 1.0 && top.abs() <= 1.0 && spot.x > cell.x + cell.w / 2.0 && spot.bottom() < cell.y + cell.h / 2.0);
+        assert_eq!(scene.hits.iter().find(|hit| hit.target == cross).and_then(|hit| hit.parent.clone()), Some(picture.clone()));
+        assert_eq!(scene.hit_at(Point::new(spot.x + spot.w / 2.0, spot.y + spot.h / 2.0)).map(|hit| &hit.target), Some(&cross));
+
+        // The cross and its ground come with the pointer and go with it: nothing of them is
+        // painted before, and neither changes its colour under the pointer.
+        let parts: Vec<_> = scene.nodes.iter().filter(|node| node.key.target == cross).collect();
+        let pops = |node: &Node| node.hover == Some((picture.clone(), HoverKind::Pop));
+        let crosses: Vec<_> = parts.iter().filter(|node| matches!(node.paint, Paint::Icon { icon: Icon::Close, .. })).collect();
+        assert!(crosses.len() == 1 && pops(crosses[0]), "one cross, of one colour");
+        assert!(parts.iter().any(|node| matches!(node.paint, Paint::Fill { .. }) && pops(node)), "on a ground of its own");
+        assert!(parts.iter().all(|node| node.hover.is_some()), "no fill and no frame until the pointer is there");
+        assert!(!parts.iter().any(|node| matches!(node.paint, Paint::Stroke { .. })), "an icon is never put in a frame");
     }
 
     #[test]

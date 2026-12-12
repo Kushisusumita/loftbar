@@ -1,5 +1,6 @@
-//! A small error log. Loftbar has no console and no window to complain in, so what goes
-//! wrong is written to a file next to the settings.
+//! A small log. Loftbar has no console and no window to complain in, so what goes wrong,
+//! and what explains a thing the user may wonder at, is written to a file next to the
+//! settings.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -21,6 +22,12 @@ pub fn init(path: PathBuf) {
         let _ = fs::create_dir_all(dir);
     }
     let _ = FILE.set(path);
+}
+
+/// Something that is no fault of the program, written down because it explains what the
+/// user sees.
+pub fn note(message: &str) {
+    error(message);
 }
 
 pub fn error(message: &str) {

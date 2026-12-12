@@ -2581,6 +2581,71 @@ fn a_kept_picture_can_be_worn_again_and_an_icon_takes_it_off() {
 }
 
 #[test]
+fn a_picture_of_ones_own_is_asked_about_before_it_is_deleted() {
+    let mut app = App::new();
+    app.send(Msg::Pictures(vec![LOGO.into()]));
+    app.context(Target::Tab(GAMES));
+    app.pick("Значок…");
+    assert!(view::menu::build(&app.s, &MonoMeasure).expect("open").scene.has_hit(&Target::PictureDelete(0)));
+    app.pointer(PointerKind::Enter, Target::PictureDelete(0));
+    app.send(Msg::Timer(TimerId::Tip));
+    assert!(matches!(app.s.tip, Some(Tip::Hint { text: "Удалить значок", .. })), "a cross without words says what it does");
+
+    let effects = app.click(Target::PictureDelete(0));
+    assert_eq!(app.s.confirm, Some(Confirm::DeletePicture(0)));
+    assert!(app.s.menu.is_some(), "the picker stays where it was, under the question");
+    assert!(app.s.tip.is_none() && !effects.iter().any(|effect| matches!(effect, Effect::DeletePicture(_))));
+    assert_eq!(app.s.pictures, [LOGO], "nothing is deleted before the answer");
+    let question = view::confirm::build(&app.s, &MonoMeasure).expect("asked").scene;
+    assert!(question.has_text("Удалить этот значок?") && question.has_text("Удалить"));
+
+    // Said no: the picture stays, and the picker with it.
+    app.click(Target::ConfirmNo);
+    assert!(app.s.confirm.is_none() && app.s.menu.is_some());
+    assert_eq!(app.s.pictures, [LOGO]);
+
+    // A click beside the question takes the question away and nothing else.
+    app.click(Target::PictureDelete(0));
+    app.click(Target::PictureChoice(0));
+    assert!(app.s.confirm.is_none() && app.s.menu.is_some());
+    assert_eq!(app.s.folder(GAMES).and_then(|f| f.picture.clone()), None, "that click chose nothing");
+}
+
+#[test]
+fn a_deleted_picture_leaves_every_folder_that_wore_it() {
+    const OTHER: &str = "fedcba9876543210.png";
+    let mut app = App::new();
+    app.send(Msg::Pictures(vec![LOGO.into(), OTHER.into()]));
+    for (tab, picture) in [(GAMES, 0), (WORK, 1)] {
+        app.context(Target::Tab(tab));
+        app.pick("Значок…");
+        app.click(Target::PictureChoice(picture));
+    }
+    app.open_with(WORK, work_files());
+    app.item_menu("Архив", "Значок…");
+    app.click(Target::PictureChoice(0));
+    assert_eq!(app.s.config().icons.len(), 1, "a folder inside wears it too");
+    let icon_before = app.s.folder(GAMES).map(|f| (f.icon, f.own_icon));
+
+    app.context(Target::Tab(GAMES));
+    app.pick("Значок…");
+    app.click(Target::PictureDelete(0));
+    app.effects.clear();
+    let effects = app.agree();
+    assert!(effects.contains(&Effect::DeletePicture(LOGO.into())), "the file goes too");
+    assert_eq!(app.s.pictures, [OTHER]);
+    let games = app.s.folder(GAMES).expect("games");
+    assert_eq!((games.picture.clone(), Some((games.icon, games.own_icon))), (None, icon_before), "back to the icon it had");
+    assert_eq!(app.s.folder(WORK).and_then(|f| f.picture.clone()).as_deref(), Some(OTHER), "another picture is not touched");
+    assert!(app.s.config().icons.is_empty(), "the folder inside is a plain folder again");
+    assert!(app.s.confirm.is_none() && app.saved());
+
+    // The picker is still there, now without the picture.
+    let picker = view::menu::build(&app.s, &MonoMeasure).expect("still open").scene;
+    assert!(picker.has_hit(&Target::PictureChoice(0)) && !picker.has_hit(&Target::PictureChoice(1)));
+}
+
+#[test]
 fn a_folder_inside_a_folder_can_wear_a_picture_too() {
     let mut app = App::new();
     app.s.pictures_dir = "C:\\Data\\icons".into();

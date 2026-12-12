@@ -33,6 +33,13 @@ fn question(what: Confirm, t: &Strings) -> Question {
         Confirm::DeleteFolder(_) => {
             Question { icon: Icon::Bin, title: t.confirm_delete_dir_title, text: t.confirm_delete_dir_text, action: t.delete, danger: true }
         }
+        Confirm::DeletePicture(_) => Question {
+            icon: Icon::Bin,
+            title: t.confirm_delete_picture_title,
+            text: t.confirm_delete_picture_text,
+            action: t.delete,
+            danger: true,
+        },
         Confirm::Quit => {
             Question { icon: Icon::Exit, title: t.confirm_quit_title, text: t.confirm_quit_text, action: t.quit_button, danger: true }
         }
@@ -132,8 +139,9 @@ mod tests {
     #[test]
     fn every_question_has_its_own_words_in_every_language() {
         for lang in Lang::ALL {
-            let titles: std::collections::HashSet<_> = [Confirm::Reset, Confirm::Quit].map(|c| question(c, lang.strings()).title).into();
-            assert_eq!(titles.len(), 2, "{lang:?}");
+            let asked = [Confirm::Reset, Confirm::Quit, Confirm::DeletePicture(0)];
+            let titles: std::collections::HashSet<_> = asked.map(|c| question(c, lang.strings()).title).into();
+            assert_eq!(titles.len(), asked.len(), "{lang:?}");
         }
     }
 }

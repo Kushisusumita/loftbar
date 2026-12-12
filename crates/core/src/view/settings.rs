@@ -257,7 +257,8 @@ fn behavior_rows(s: &AppState) -> Vec<Row> {
         switch(t.show_names, "", SwitchKey::Names, b.names).icon(Icon::Text),
         switch(t.shorten, "", SwitchKey::Shorten, b.shorten).icon(Icon::Scissors),
         range(t.name_limit, RangeKey::NameLimit, limit.fraction(), limit.get().to_string()).enabled(b.shorten).icon(Icon::Hash),
-        switch(t.counts, t.counts_hint, SwitchKey::Counts, b.counts).icon(Icon::List),
+        // A count stands beside a name: without names there is nothing to switch.
+        switch(t.counts, t.counts_hint, SwitchKey::Counts, b.counts).enabled(b.names).icon(Icon::List),
         switch(t.tooltips, t.tooltips_hint, SwitchKey::Tooltips, b.tooltips).icon(Icon::Chat),
         switch(t.gear, t.gear_hint, SwitchKey::Gear, b.gear).icon(Icon::Tune),
         heading(t.section_navigation),
@@ -1122,6 +1123,19 @@ mod tests {
         assert!(scene(&s).has_hit(&Target::Switch(SwitchKey::AutoUpdate)));
         s.behavior.check_updates = false;
         assert!(!scene(&s).has_hit(&Target::Switch(SwitchKey::AutoUpdate)));
+    }
+
+    #[test]
+    fn counts_cannot_be_switched_while_the_names_they_stand_beside_are_off() {
+        let mut s = state(SettingsTab::Look);
+        let tab = SettingsTab::ALL.into_iter().find(|tab| {
+            s.settings = Some(*tab);
+            scene(&s).has_hit(&Target::Switch(SwitchKey::Names))
+        });
+        assert!(tab.is_some() && scene(&s).has_hit(&Target::Switch(SwitchKey::Counts)), "both are on one tab");
+        s.behavior.names = false;
+        let off = scene(&s);
+        assert!(off.has_hit(&Target::Switch(SwitchKey::Names)) && !off.has_hit(&Target::Switch(SwitchKey::Counts)));
     }
 
     #[test]

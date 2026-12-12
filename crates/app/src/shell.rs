@@ -179,6 +179,8 @@ pub struct Shell {
     summoned_by: Option<usize>,
     /// The panel was just moved under a resting pointer and must be told so.
     poke_panel: bool,
+    /// The full-screen program the log was last told about.
+    held_back_by: Option<isize>,
     edit: EditField,
     appbar: AppBar,
     _drop_zone: Option<DropZone>,
@@ -225,6 +227,7 @@ impl Shell {
             sensor_plan: None,
             summoned_by: None,
             poke_panel: false,
+            held_back_by: None,
             edit: EditField::new()?,
             appbar: AppBar::new(&panel),
             _drop_zone: DropZone::new(&panel).inspect_err(|e| log::error(&format!("nothing can be dropped on the panel: {e}"))).ok(),
@@ -345,7 +348,7 @@ impl Shell {
             let msg = match interaction {
                 Interaction::Hover(inside) if window == PANEL => {
                     // A game or a presentation has the screen: the edge does not summon the panel.
-                    if inside && !self.state.panel_shown() && loftbar_platform::fullscreen_app_running() {
+                    if inside && !self.state.panel_shown() && self.held_back(self.monitor) {
                         continue;
                     }
                     // Coming back to a panel that still stands there needs no dwell.
@@ -368,6 +371,18 @@ impl Shell {
             };
             self.send(msg);
         }
+    }
+
+    /// Whether a game, a film or a slide show has `monitor` to itself, so that its edge
+    /// summons nothing. What it is goes to the log once: a panel that will not come out
+    /// can then be explained.
+    fn held_back(&mut self, monitor: Monitor) -> bool {
+        let Some(app) = loftbar_platform::fullscreen_app_on(&monitor) else { return false };
+        if self.held_back_by != Some(app.id) {
+            self.held_back_by = Some(app.id);
+            log::note(&format!("the screen edge summons nothing while {} has the monitor", app.what));
+        }
+        true
     }
 
     /// Brings the panel out without the dwell the screen edge normally asks for.
@@ -404,7 +419,7 @@ impl Shell {
         let wanted = self.summoned_by.take().and_then(|index| self.sensor_plan.as_ref()?.others.get(index).copied());
         let Some(monitor) = wanted else { return };
         let still_there = at_edge(monitor.bounds(), self.state.look.position, loftbar_platform::cursor());
-        if !still_there || self.state.busy() || loftbar_platform::fullscreen_app_running() {
+        if !still_there || self.state.busy() || self.held_back(monitor) {
             return;
         }
         self.monitor = monitor;
@@ -496,6 +511,7 @@ impl Shell {
                     None => self.inbox.push_back(Msg::PictureKept(Ok(None))),
                 }
             }
+            Effect::DeletePicture(name) => self.worker.send(Job::DeletePicture(name)),
             Effect::Properties(path) => {
                 self.present();
                 if let Err(error) = loftbar_platform::properties(&path) {
