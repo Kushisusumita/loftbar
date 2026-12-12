@@ -159,7 +159,40 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> PanelLayout {
     let text = TextStyle::new((11.0 + bar_h / 24.0).round(), Weight::Medium);
     let icon = (bar_h * 0.42).round();
     let show_names = behavior.names && (vertical || scrollable || n <= 10);
-    let show_counts = behavior.counts && !vertical && behavior.stretch && behavior.names && n <= 5;
+
+    // Natural size of each tab along the strip, with the room its count takes or without.
+    let natural_for = |counts: bool| -> Vec<f32> {
+        let size = |(index, folder): (usize, &&Folder)| {
+            if vertical {
+                return if behavior.stretch { 36.0 } else { BUTTON };
+            }
+            let name = if show_names { ITEM_GAP + measure.measure(&shown_title(s, folder), text, None).w.ceil() } else { 0.0 };
+            // A folder being renamed makes room for the field its name is typed into.
+            let name = match s.tab_rename.as_ref().filter(|rename| rename.tab == folder.id) {
+                Some(rename) => (ITEM_GAP + measure.measure(&rename.value, text, None).w.ceil() + 24.0).max(RENAME_FIELD),
+                None => name,
+            };
+            let count = match count_label(folder, lang) {
+                Some(label) if counts => ITEM_GAP + measure.measure(&label, SMALL, None).w.ceil(),
+                _ => 0.0,
+            };
+            let lead = if behavior.stretch && index > 0 { SEPARATOR } else { 0.0 };
+            lead + 2.0 * TAB_PAD + icon + name + count
+        };
+        pinned.iter().enumerate().map(size).collect()
+    };
+    let gaps = TAB_GAP * n.saturating_sub(1) as f32;
+    // Counts are said only where every folder has room for its own beside its name:
+    // nothing is cut short and nothing begins to scroll on their account. The room is
+    // what the buttons at the ends leave; the list of all folders is there for a crowd.
+    let show_counts = behavior.counts && !vertical && show_names && {
+        let buttons = u8::from(behavior.gear) + u8::from(behavior.list && n > 8);
+        let ends = 2.0 * END_PAD + f32::from(buttons) * (BUTTON + ITEM_GAP);
+        let with = natural_for(true);
+        let widest = with.iter().copied().fold(0.0, f32::max);
+        let needed = if behavior.stretch { widest * n as f32 } else { with.iter().sum() };
+        needed + gaps <= bar.w - ends + 0.5
+    };
     let mut out = PanelLayout {
         window,
         bar,
@@ -179,29 +212,7 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> PanelLayout {
         stretch: behavior.stretch,
     };
 
-    // Natural size of each tab along the strip.
-    let natural: Vec<f32> = pinned
-        .iter()
-        .enumerate()
-        .map(|(index, folder)| {
-            if vertical {
-                return if behavior.stretch { 36.0 } else { BUTTON };
-            }
-            let name = if show_names { ITEM_GAP + measure.measure(&shown_title(s, folder), text, None).w.ceil() } else { 0.0 };
-            // A folder being renamed makes room for the field its name is typed into.
-            let name = match s.tab_rename.as_ref().filter(|rename| rename.tab == folder.id) {
-                Some(rename) => (ITEM_GAP + measure.measure(&rename.value, text, None).w.ceil() + 24.0).max(RENAME_FIELD),
-                None => name,
-            };
-            let count = match count_label(folder, lang) {
-                Some(label) if show_counts => ITEM_GAP + measure.measure(&label, SMALL, None).w.ceil(),
-                _ => 0.0,
-            };
-            let lead = if behavior.stretch && index > 0 { SEPARATOR } else { 0.0 };
-            lead + 2.0 * TAB_PAD + icon + name + count
-        })
-        .collect();
-    let gaps = TAB_GAP * n.saturating_sub(1) as f32;
+    let natural = natural_for(show_counts);
     // On a panel that scrolls, folders of one size are as wide as the widest of them
     // needs: every name gets the room the user allowed it, and none is cut by its tab.
     let basis = natural.iter().copied().fold(if vertical { 44.0 } else { 52.0 }, f32::max);
@@ -562,6 +573,47 @@ mod tests {
         assert!(build(&s, &MonoMeasure).scene.has_text(&Lang::Ru.objects(25)));
         s.behavior.counts = false;
         assert!(!build(&s, &MonoMeasure).scene.has_text(&Lang::Ru.objects(25)));
+    }
+
+    #[test]
+    fn counts_are_said_wherever_every_folder_has_room_for_its_own_stretched_or_not() {
+        let counted = |folders: usize, stretch: bool, counts: bool| {
+            let mut s = state(folders);
+            (s.behavior.stretch, s.behavior.counts) = (stretch, counts);
+            for (n, folder) in s.folders.iter_mut().enumerate() {
+                folder.count = Some(10 + n);
+            }
+            s
+        };
+        // Folders that keep their own width say it as stretched ones do.
+        let s = counted(4, false, true);
+        let scene = build(&s, &MonoMeasure).scene;
+        assert!(scene.has_text(&Lang::Ru.objects(10)) && scene.has_text(&Lang::Ru.objects(13)));
+
+        for stretch in [false, true] {
+            let mut said = Vec::new();
+            for folders in 1..=30 {
+                let s = counted(folders, stretch, true);
+                let l = layout(&s, &MonoMeasure);
+                said.push(l.show_counts);
+                if l.show_counts {
+                    // Nothing scrolls and no name is cut short on their account.
+                    assert!(l.scroll.max == 0.0 && l.prev.is_none(), "{folders} folders, stretched: {stretch}");
+                    assert!(s.folders.iter().all(|folder| shows_whole_name(&s, &MonoMeasure, folder)), "{folders}, {stretch}");
+                } else {
+                    // Counts that are not said take no room either.
+                    let without = layout(&counted(folders, stretch, false), &MonoMeasure);
+                    assert_eq!(l.tabs, without.tabs, "{folders} folders, stretched: {stretch}");
+                }
+            }
+            assert!(said[..4].iter().all(|said| *said), "a few folders have the room, stretched: {stretch}");
+            assert!(!said[29], "a crowd of them has not, stretched: {stretch}");
+        }
+
+        // A panel at the side has no room for them at all.
+        let mut side = counted(3, false, true);
+        side.look.position = Position::Left;
+        assert!(!layout(&side, &MonoMeasure).show_counts);
     }
 
     #[test]
