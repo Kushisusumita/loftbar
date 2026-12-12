@@ -24,6 +24,18 @@ screen. The panel hides itself and slides out when the pointer rests at the edge
 small window shows what is inside: open, rename, move and delete without ever opening File Explorer.
 It runs in the background: no main window, no taskbar button, nothing in Alt+Tab.
 
+<p align="center">
+  <img src=".github/screenshots/gallery.webp" alt="The panel at the top of the screen, with a folder of pictures open in large tiles">
+</p>
+
+<table>
+  <tr>
+    <td width="33%"><img src=".github/screenshots/details.webp" width="100%" alt="A folder shown as a table, with the menu that chooses how it is shown"></td>
+    <td width="33%"><img src=".github/screenshots/side.webp" width="100%" alt="The panel at the left edge of the screen, in another tint"></td>
+    <td width="33%"><img src=".github/screenshots/icons.webp" width="100%" alt="Choosing an icon for a folder, or a picture of one's own"></td>
+  </tr>
+</table>
+
 ## Features
 
 - **A panel that stays out of the way.** Hides by itself, comes out when the pointer rests at the screen
