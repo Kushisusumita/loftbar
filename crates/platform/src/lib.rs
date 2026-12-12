@@ -12,6 +12,7 @@ mod crypto;
 mod drop;
 mod edit;
 mod error;
+mod fullscreen;
 mod gfx;
 mod identity;
 mod net;
@@ -32,14 +33,15 @@ pub use crypto::{PublicKey, Signature, sha256, verify};
 pub use drop::DropZone;
 pub use edit::{EDIT_WINDOW, EditEvent, EditField, set_edit_font};
 pub use error::{Error, Result};
+pub use fullscreen::{FullscreenApp, fullscreen_app_on};
 pub use gfx::{Gfx, IconBitmap, IconKey, IconRequest};
 pub use identity::{dir_by_id, dir_id};
 pub use net::https_get;
 pub use package::packaged;
 pub use shell::{
-    ComApartment, KnownFolder, autostart, com_apartment, file_icon, fullscreen_app_running, known_folders, local_shift,
-    note_installed_version, open, open_file, open_picture, open_url, pick_folder, properties, recycle, reveal, save_file, set_autostart,
-    set_taskbar_auto_hide, system_folders, taskbar_auto_hide, type_name,
+    ComApartment, KnownFolder, autostart, com_apartment, file_icon, known_folders, local_shift, note_installed_version, open, open_file,
+    open_picture, open_url, pick_folder, properties, recycle, reveal, save_file, set_autostart, set_taskbar_auto_hide, system_folders,
+    taskbar_auto_hide, type_name,
 };
 pub use surface::{Interaction, Slide, Surface, SurfaceKind};
 pub use system::{Monitor, SystemWatch, cursor, monitor, monitors, system_look, user_language};

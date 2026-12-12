@@ -23,10 +23,9 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileOperation, FileSaveDialog, IFileDialog,
     IFileOpenDialog, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IFileSaveDialog, ILCreateFromPathW,
-    ILFree, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
-    SHAppBarMessage, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetKnownFolderPath, SHOP_FILEPATH, SHObjectProperties, SHOpenFolderAndSelectItems, SHQueryUserNotificationState, SIGDN_FILESYSPATH,
-    SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteExW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    ILFree, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT, SHAppBarMessage, SHCreateItemFromParsingName, SHELLEXECUTEINFOW,
+    SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath, SHOP_FILEPATH, SHObjectProperties,
+    SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteExW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, implement, w};
@@ -573,13 +572,6 @@ pub fn known_folders() -> Vec<(KnownFolder, PathBuf)> {
     .filter_map(|(kind, id)| Some((kind, known_folder(&id)?)))
     .filter(|(_, path)| path.is_dir())
     .collect()
-}
-
-/// A game or a presentation owns the screen: not the moment to slide a panel over it.
-pub fn fullscreen_app_running() -> bool {
-    // SAFETY: no arguments.
-    let state = unsafe { SHQueryUserNotificationState() };
-    state.is_ok_and(|s| s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
 }
 
 fn appbar_message(message: u32, state: u32) -> usize {
