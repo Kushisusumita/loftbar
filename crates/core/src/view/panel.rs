@@ -425,7 +425,7 @@ fn tab(b: &mut Builder, s: &AppState, l: &PanelLayout, folder: &Folder, rect: Re
         b.part(&target, rect, Paint::Fill { color: pal.solid.alpha(0.96), radius: pal.control_radius });
         b.part(&target, rect, Paint::Stroke { color: pal.accent_fill, radius: pal.control_radius, width: 1.5 });
     }
-    if s.panel_shown() && !folder.missing {
+    if s.panel_shown() && !folder.missing && s.takes(&folder.path) {
         b.drop_spot(&target, rect, Some(clip), DropInto::Dir(folder.path.clone()));
     }
     if s.dropping_on(Surface::Panel) == Some(&target) {

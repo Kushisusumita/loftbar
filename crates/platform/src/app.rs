@@ -40,6 +40,9 @@ const WM_LEAVE: u32 = WM_APP + 3;
 /// Posted by the shell when something changed in a watched directory. What it carries
 /// is not read: the message only says "look at the disk again".
 pub(crate) const WM_CHANGED: u32 = WM_APP + 4;
+/// Posted by the program to itself: carry out the files that are waiting to be dragged.
+/// It carries no data; with nothing waiting it does nothing.
+pub(crate) const WM_DRAG: u32 = WM_APP + 5;
 const MAIN_CLASS: PCWSTR = w!("Loftbar.Main");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +108,8 @@ pub enum Event {
     },
     /// Files and folders were let go where they are put on the panel.
     Dropped(Vec<PathBuf>),
+    /// What the program itself was carrying out has been let go somewhere, or brought back.
+    DragEnded,
     /// Another application came to the foreground.
     WentElsewhere,
     /// Something changed in a watched directory, or so the shell says.
@@ -217,6 +222,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_CHANGED => {
             dispatch(Event::DiskChanged);
+            LRESULT(0)
+        }
+        WM_DRAG => {
+            crate::drag::carry_out();
             LRESULT(0)
         }
         // SAFETY: forwarding the arguments we were called with.

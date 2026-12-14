@@ -218,6 +218,11 @@ impl Cx<'_> {
                     self.out.push(Effect::CancelTimer(TimerId::Spring));
                 }
             }
+            Msg::DragEnded => {
+                self.s.carried.clear();
+                // What was let go may have landed in a folder the program shows.
+                self.disk_changed();
+            }
             Msg::SystemLook(look) => self.s.sys = look,
             Msg::Toggles(toggles) => self.s.toggles = toggles,
             Msg::Screen { size, taskbar } => (self.s.screen, self.s.taskbar) = (size, taskbar),
@@ -1200,11 +1205,31 @@ impl Cx<'_> {
         let id = match (surface, target) {
             (Surface::Panel, Target::Tab(id)) if self.s.behavior.drag_reorder => id,
             (Surface::Settings, Target::FolderRow(id)) => id,
+            (Surface::Flyout, Target::Item(name)) => return self.carry_out(&name),
             _ => return,
         };
         self.close_folder();
         let (pos, start) = (self.along(surface, at), self.along(surface, Point::new(rect.x, rect.y)));
         self.s.drag = Some(Drag { id, place: surface, at: pos, grab: pos - start });
+    }
+
+    /// An entry of the open folder is picked up, to be carried to another folder of the
+    /// program, to the desktop, to File Explorer, to whatever takes files in. With it go
+    /// the others, when it is one of several that are picked; picked up from outside
+    /// them, it goes alone and they are let go, as in File Explorer.
+    fn carry_out(&mut self, name: &str) {
+        let Some(dir) = self.s.open_dir() else { return };
+        let names = self.meant(name);
+        let Some(open) = self.s.open.as_mut() else { return };
+        if open.rename.is_some() || open.ask.is_some() || self.s.moving.is_some() || names.iter().any(|name| open.dying.contains(name)) {
+            return;
+        }
+        if !open.selected.iter().any(|picked| picked == name) {
+            (open.selected, open.anchor) = (Vec::new(), None);
+        }
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        self.s.carried = paths.clone();
+        self.out.push(Effect::DragOut(paths));
     }
 
     /// Files came over a place of one of the windows, or over another place of it.

@@ -379,6 +379,7 @@ impl Shell {
                 }
             }
             Event::Dropped(paths) => self.worker.send(Job::Dropped(paths)),
+            Event::DragEnded => self.send(Msg::DragEnded),
             Event::SystemChanged => loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS),
             Event::Quit => self.quit(),
         }
@@ -599,6 +600,14 @@ impl Shell {
                 }
             }
             Effect::DeletePicture(name) => self.worker.send(Job::DeletePicture(name)),
+            Effect::DragOut(paths) => {
+                // Windows runs the drag from here on: the window lets go of what the
+                // button was pressed on.
+                if let Err(error) = self.flyout.hand_over() {
+                    log::error(&error.to_string());
+                }
+                loftbar_platform::drag_out(paths);
+            }
             Effect::Properties(path) => {
                 self.present();
                 if let Err(error) = loftbar_platform::properties(&path) {

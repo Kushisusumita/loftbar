@@ -2295,6 +2295,12 @@ impl App {
         self.send(Msg::DropOver { surface, on: Some(on) })
     }
 
+    /// Picks an entry of the open folder up and starts carrying it.
+    fn pick_up(&mut self, name: &str) -> Vec<Effect> {
+        let rect = Rect::new(20.0, 80.0, 96.0, 96.0);
+        self.send(Msg::Grab { surface: Surface::Flyout, target: Target::Item(name.into()), at: Point::new(40.0, 100.0), rect })
+    }
+
     /// Where files could be let go in a scene, and what would take them there.
     fn spots(scene: &crate::scene::Scene) -> Vec<(Target, DropInto)> {
         scene.drops.iter().map(|spot| (spot.target.clone(), spot.into.clone())).collect()
@@ -2419,14 +2425,121 @@ fn a_folder_window_that_is_still_being_read_or_asks_something_takes_nothing_in()
 }
 
 #[test]
-fn a_folder_lights_up_under_the_files_held_over_it() {
+fn an_entry_picked_up_is_carried_out_as_its_own_path() {
     let mut app = App::new();
     app.open_with(WORK, work_files());
+    let effects = app.pick_up("Отчёт.docx");
+    assert_eq!(effects, vec![Effect::DragOut(vec!["C:\\Работа\\Отчёт.docx".into()])]);
+    assert!(app.s.open.is_some(), "the window it is carried out of stays: it may be going to a folder in it");
+}
+
+#[test]
+fn one_of_several_picked_entries_takes_the_others_along() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click_with(Target::Item("Отчёт.docx".into()), true, false);
+    app.click_with(Target::Item("Бюджет.xlsx".into()), true, false);
+    let effects = app.pick_up("Отчёт.docx");
+    let carried = vec!["C:\\Работа\\Бюджет.xlsx".into(), "C:\\Работа\\Отчёт.docx".into()];
+    assert_eq!(effects, vec![Effect::DragOut(carried)], "in the order they stand in the window");
+    assert_eq!(app.open().selected.len(), 2, "they stay picked while they are carried");
+}
+
+#[test]
+fn an_entry_picked_up_from_outside_the_picked_ones_goes_alone() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click_with(Target::Item("Отчёт.docx".into()), true, false);
+    app.click_with(Target::Item("Бюджет.xlsx".into()), true, false);
+    let effects = app.pick_up("Архив");
+    assert_eq!(effects, vec![Effect::DragOut(vec!["C:\\Работа\\Архив".into()])]);
+    assert!(app.open().selected.is_empty(), "the others are let go, as in File Explorer");
+}
+
+#[test]
+fn nothing_is_carried_out_while_a_name_is_typed_or_a_question_stands() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Переименовать");
+    assert!(app.pick_up("Бюджет.xlsx").is_empty());
+    app.send(Msg::Edit(EditMsg::Cancel));
+
+    app.item_menu("Отчёт.docx", "Удалить");
+    assert!(app.open().ask.is_some());
+    assert!(app.pick_up("Бюджет.xlsx").is_empty());
+}
+
+#[test]
+fn the_entries_of_a_folder_window_can_be_picked_up() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let grabs = |app: &App, name: &str| {
+        let scene = view::flyout::build(&app.s, &MonoMeasure).expect("a folder is open").scene;
+        let target = Target::Item(name.into());
+        scene.hits.iter().find(|hit| hit.target == target).is_some_and(|hit| hit.grab)
+    };
+    assert!(grabs(&app, "Отчёт.docx") && grabs(&app, "Архив"));
+    app.item_menu("Отчёт.docx", "Переименовать");
+    assert!(!grabs(&app, "Архив"), "not while a name is being typed");
+}
+
+#[test]
+fn what_is_carried_cannot_be_let_go_where_it_already_lies_nor_into_itself() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.files_arrive();
+    app.pick_up("Архив");
+    let spots = app.flyout_spots();
+    assert!(spots.is_empty(), "neither the window it lies in nor the folder itself: {spots:?}");
+    let on_panel = app.panel_spots();
+    assert!(!on_panel.iter().any(|(target, _)| *target == Target::Tab(WORK)), "it lies in that folder already");
+    assert!(on_panel.contains(&(Target::Tab(GAMES), into("C:\\Игры"))), "another folder of the panel takes it");
+    assert!(on_panel.contains(&(Target::Panel, DropInto::Panel)), "and a folder can be put on the panel");
+}
+
+#[test]
+fn a_file_that_is_carried_can_go_into_a_folder_beside_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.pick_up("Отчёт.docx");
+    assert_eq!(app.flyout_spots(), vec![(Target::Item("Архив".into()), into("C:\\Работа\\Архив"))]);
+
+    // Held over it, the folder lights up.
     app.files_over(Surface::Flyout, Target::Item("Архив".into()));
     let scene = view::flyout::build(&app.s, &MonoMeasure).expect("a folder is open").scene;
     let accent = app.s.palette().accent_fill;
     let lit = scene.nodes.iter().any(|node| matches!(node.paint, Paint::Stroke { color, .. } if color == accent));
     assert!(lit, "an edge in the accent colour around the folder under the files");
+}
+
+#[test]
+fn once_what_was_carried_is_let_go_everything_takes_files_again_and_the_folders_are_read_anew() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.pick_up("Отчёт.docx");
+    let effects = app.send(Msg::DragEnded);
+    assert!(app.s.carried.is_empty());
+    assert!(effects.contains(&Effect::Timer(TimerId::Refresh, REFRESH_MS)), "it may have landed in a folder that is shown");
+    assert_eq!(app.flyout_spots().len(), 2);
+}
+
+#[test]
+fn what_another_program_carries_is_for_windows_to_judge() {
+    let app = App::new();
+    assert!(app.s.takes(Path::new("C:\\Работа")), "nothing is known of it: every folder is offered");
+}
+
+#[test]
+fn a_folder_that_is_carried_does_not_go_into_what_lies_inside_it() {
+    let mut app = App::new();
+    app.s.carried = vec!["C:\\Работа\\Архив".into()];
+    assert!(!app.s.takes(Path::new("C:\\Работа\\Архив")));
+    assert!(!app.s.takes(Path::new("c:\\работа\\архив\\2023")), "whatever the case of the letters");
+    assert!(!app.s.takes(Path::new("C:\\Работа")), "it is there already");
+    assert!(app.s.takes(Path::new("C:\\Игры")));
+    // Two things from two places: neither place is where all of it lies.
+    app.s.carried.push("C:\\Игры\\Сейвы".into());
+    assert!(app.s.takes(Path::new("C:\\Работа")));
 }
 
 #[test]
