@@ -6,12 +6,14 @@ use crate::geom::Rect;
 use crate::i18n::Lang;
 use crate::icons::Icon;
 use crate::model::{Folder, TabId};
-use crate::scene::{Builder, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure, TextStyle, Weight};
+use crate::scene::{Builder, DropInto, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure, TextStyle, Weight};
 use crate::state::{AppState, Surface};
 use crate::target::Target;
 use crate::view::{Frame, Slot};
 
 /// Padding at both ends of the bar, along its length.
+/// How strongly the accent lies on a folder that files are held over.
+const DROP_FILL: f32 = 0.3;
 const END_PAD: f32 = 8.0;
 /// Space between the strip and the buttons beside it.
 const ITEM_GAP: f32 = 8.0;
@@ -292,6 +294,20 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Frame {
         b.deco(line, Paint::Fill { color: edge, radius: 0.0 });
     }
     b.hit(Target::Panel, l.bar, None);
+    // Files let go on the panel's own ground are put on the panel; over a folder they
+    // go into it instead. A panel that is out of view takes nothing in: what is held
+    // at the edge of the screen brings it out first.
+    let takes_files = s.panel_shown();
+    if takes_files {
+        b.drop_spot(&Target::Panel, l.bar, None, DropInto::Panel);
+    }
+    if s.dropping_on(Surface::Panel) == Some(&Target::Panel) {
+        // The bar lights up along its edge: this is where they would land.
+        let lit = Paint::Stroke { color: pal.accent_fill, radius: (radius - 1.0).max(0.0), width: 2.0 };
+        b.begin_group(&Target::Panel, l.bar, None).enter = Some(Enter::Fade);
+        b.part(&Target::Panel, l.bar.inset(1.0, 1.0), lit);
+        b.end_group();
+    }
 
     let scroll = l.clamped_scroll(s.strip_scroll);
     let (back, forward) = if l.vertical { (Icon::Up, Icon::DownArrow) } else { (Icon::Left, Icon::Right) };
@@ -340,33 +356,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Frame {
             tab(&mut b, s, &l, folder, rect, clip);
         }
     }
-    if s.dropping {
-        drop_invitation(&mut b, s, &l, radius);
-    }
     Frame { rect: l.window, scene: b.finish() }
-}
-
-/// What the panel shows while something from File Explorer is held over it: the bar
-/// lights up along its edge and says what letting go will do.
-fn drop_invitation(b: &mut Builder, s: &AppState, l: &PanelLayout, radius: f32) {
-    let pal = b.pal;
-    let words = s.t().drop_to_add;
-    let strong = TextStyle::new(13.0, Weight::Semibold);
-    b.begin_group(&Target::Panel, l.bar, None).enter = Some(Enter::Fade);
-    b.part(&Target::Panel, l.bar, Paint::Fill { color: pal.solid.alpha(0.82), radius });
-    b.part(&Target::Panel, l.bar.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius: (radius - 1.0).max(0.0), width: 2.0 });
-    let plus = 18.0;
-    // A side panel too narrow for the words says it with the plus alone.
-    let text_w = b.width(words, strong);
-    let wide = l.bar.w >= plus + 8.0 + text_w + 24.0;
-    let run = if wide { plus + 8.0 + text_w } else { plus };
-    let x = l.bar.x + ((l.bar.w - run) / 2.0).round();
-    let mid = l.bar.y + (l.bar.h / 2.0).round();
-    b.part(&Target::Panel, Rect::new(x, mid - plus / 2.0, plus, plus), Paint::Icon { icon: Icon::Plus, color: pal.accent, stroke: 2.2 });
-    if wide {
-        b.label(&Target::Panel, Rect::new(x + plus + 8.0, l.bar.y, text_w, l.bar.h), words, strong, pal.fg, HAlign::Start);
-    }
-    b.end_group();
 }
 
 fn side_button(b: &mut Builder, target: Target, rect: Rect, icon: Icon, size: f32, enabled: bool) {
@@ -434,6 +424,14 @@ fn tab(b: &mut Builder, s: &AppState, l: &PanelLayout, folder: &Folder, rect: Re
         // Lifted off the panel: a chip of the panel's own colour with a lit edge.
         b.part(&target, rect, Paint::Fill { color: pal.solid.alpha(0.96), radius: pal.control_radius });
         b.part(&target, rect, Paint::Stroke { color: pal.accent_fill, radius: pal.control_radius, width: 1.5 });
+    }
+    if s.panel_shown() && !folder.missing {
+        b.drop_spot(&target, rect, Some(clip), DropInto::Dir(folder.path.clone()));
+    }
+    if s.dropping_on(Surface::Panel) == Some(&target) {
+        // Files are held over it: letting go puts them in this folder.
+        b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(DROP_FILL), radius: pal.control_radius });
+        b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius: pal.control_radius, width: 1.5 });
     }
     b.button(&target, rect, pal.control_radius, open && !in_hand, Some(clip));
     if let Some(hit) = b.last_hit() {

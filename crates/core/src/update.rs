@@ -22,6 +22,8 @@ use crate::target::{ButtonKey, RangeKey, SegKey, SettingsTab, SwatchKey, SwitchK
 use crate::view::{self, Slot};
 
 pub const HOLD_MS: u32 = 1400;
+/// How long files are held over a folder of the panel before it opens under them.
+pub const SPRING_MS: u32 = 700;
 pub const TOAST_MS: u32 = 6000;
 /// Length of the exit animation an item plays before it goes to the Recycle Bin.
 pub const DIE_MS: u32 = 240;
@@ -208,14 +210,12 @@ impl Cx<'_> {
             Msg::Notice(text) => self.alert(text),
             Msg::FolderPicked(Some(path)) => self.add_folder(path, false),
             Msg::FolderPicked(None) => {}
-            Msg::FoldersDropped(dirs) => {
-                self.s.dropping = false;
-                dirs.into_iter().for_each(|dir| self.add_folder(dir, false));
-            }
-            Msg::DropHover(over) => {
-                self.s.dropping = over;
-                if over {
-                    self.rest();
+            Msg::FoldersDropped(dirs) => dirs.into_iter().for_each(|dir| self.add_folder(dir, false)),
+            Msg::DropOver { surface, on } => self.drop_over(surface, on),
+            Msg::DropLeft { surface } => {
+                if self.s.dropping.as_ref().is_some_and(|over| over.surface == surface) {
+                    self.s.dropping = None;
+                    self.out.push(Effect::CancelTimer(TimerId::Spring));
                 }
             }
             Msg::SystemLook(look) => self.s.sys = look,
@@ -334,6 +334,11 @@ impl Cx<'_> {
                 // About to be looked at: are the folders still where they were?
                 if self.s.presence.revealed {
                     self.count_all();
+                }
+            }
+            TimerId::Spring => {
+                if let Some(Target::Tab(id)) = self.s.dropping_on(Surface::Panel).cloned() {
+                    self.open_tab(id);
                 }
             }
             TimerId::Recheck => {
@@ -1200,6 +1205,17 @@ impl Cx<'_> {
         self.close_folder();
         let (pos, start) = (self.along(surface, at), self.along(surface, Point::new(rect.x, rect.y)));
         self.s.drag = Some(Drag { id, place: surface, at: pos, grab: pos - start });
+    }
+
+    /// Files came over a place of one of the windows, or over another place of it.
+    fn drop_over(&mut self, surface: Surface, on: Option<Target>) {
+        self.rest();
+        // Held over a folder of the panel that is not open, they open it after a moment:
+        // the way into what lies inside it, without letting go.
+        let closed = |id: &TabId| self.s.open.as_ref().is_none_or(|open| open.tab != *id);
+        let springs = matches!((surface, &on), (Surface::Panel, Some(Target::Tab(id))) if closed(id));
+        self.out.push(if springs { Effect::Timer(TimerId::Spring, SPRING_MS) } else { Effect::CancelTimer(TimerId::Spring) });
+        self.s.dropping = Some(DropOver { surface, on });
     }
 
     fn carry(&mut self, at: Point) {

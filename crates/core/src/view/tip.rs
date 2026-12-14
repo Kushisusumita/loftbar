@@ -17,11 +17,25 @@ const RADIUS: f32 = 5.0;
 const GAP: f32 = 6.0;
 /// One button's hint passes into the next without fading in again.
 const HINT_TURN: u32 = u32::MAX;
+/// The invitation to let files go on the panel is a showing of its own.
+const INVITE_TURN: u32 = u32::MAX - 1;
 
 pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     let room = s.screen.w - 2.0 * SCREEN_MARGIN;
     let width_of = |text: &str| (measure.measure(text, SMALL, None).w.ceil() + 2.0 * PAD).min(room);
-    let (text, width, x, y, turn) = match s.tip? {
+    let (text, width, x, y, turn) = match s.said()? {
+        Tip::Invite => {
+            let pl = panel::layout(s, measure);
+            let bar = pl.bar.shifted(pl.window.x, pl.window.y);
+            let text = s.t().drop_to_add;
+            let width = width_of(text);
+            let (x, y) = match s.look.position {
+                Position::Top => (bar.x + (bar.w - width) / 2.0, bar.bottom() + GAP),
+                Position::Left => (bar.right() + GAP, bar.y + (bar.h - HEIGHT) / 2.0),
+                Position::Right => (bar.x - GAP - width, bar.y + (bar.h - HEIGHT) / 2.0),
+            };
+            (text, width, x, y, INVITE_TURN)
+        }
         Tip::Name(id) => {
             let folder = s.folder(id)?;
             let pl = panel::layout(s, measure);

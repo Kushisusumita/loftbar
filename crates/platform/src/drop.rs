@@ -1,28 +1,76 @@
-//! Lets a surface receive files and folders dragged from File Explorer or the desktop.
+//! Lets a surface take in files and folders that are dragged over it: from File
+//! Explorer, from the desktop, or from a folder window of the program's own.
+//!
+//! The scene a surface shows says where files can be let go and what takes them there.
+//! What is let go over a directory is handed to the shell's own drop target for that
+//! directory, so it is moved or copied exactly as File Explorer would do it: the same
+//! choice between the two, the same questions, the same undo. Nothing is decided here.
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use windows::Win32::Foundation::{HWND, POINTL};
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
+use loftbar_core::scene::{DropInto, Scene};
+use loftbar_core::target::Target;
+use windows::Win32::Foundation::{HWND, POINT, POINTL};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
     RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-use windows::core::{Ref, implement};
+use windows::Win32::UI::Shell::{
+    BHID_SFUIObject, CLSID_DragDropHelper, DragQueryFileW, HDROP, IDropTargetHelper, IShellItem, SHCreateItemFromParsingName,
+};
+use windows::core::{PCWSTR, Ref, implement};
 
 use crate::app::{Event, dispatch};
 use crate::error::Result;
+use crate::shell::wide;
 use crate::surface::Surface;
+use crate::window::WindowId;
 
 /// More than anyone drops on a panel on purpose; the rest of a larger drop is ignored.
 const MAX_DROPPED: u32 = 64;
 /// Longest path taken from a drop, in UTF-16 units: the limit of Windows itself.
 const MAX_PATH_UNITS: u32 = 32_767;
+
+/// Left, top, right, bottom in the window's own pixels.
+type Pixels = (i32, i32, i32, i32);
+
+/// Where on a surface files can be let go, and what takes them there. The surface keeps
+/// it in step with what it shows.
+#[derive(Default)]
+pub(crate) struct DropMap {
+    /// Later ones lie over earlier ones.
+    spots: Vec<(Pixels, Option<Pixels>, Target, DropInto)>,
+}
+
+impl DropMap {
+    /// Takes the places of `scene`, drawn at `scale` pixels to the DIP.
+    pub(crate) fn set(&mut self, scene: &Scene, scale: f32) {
+        let px = |rect: loftbar_core::geom::Rect| -> Pixels {
+            let at = |v: f32| (v * scale).round() as i32;
+            (at(rect.x), at(rect.y), at(rect.right()), at(rect.bottom()))
+        };
+        self.spots =
+            scene.drops.iter().map(|d| (px(d.rect), d.clip.map(|c| px(scene.clips[c])), d.target.clone(), d.into.clone())).collect();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.spots.clear();
+    }
+
+    /// The topmost place at this point of the window.
+    fn at(&self, x: i32, y: i32) -> Option<(Target, DropInto)> {
+        let holds = |(left, top, right, bottom): &Pixels| (*left..*right).contains(&x) && (*top..*bottom).contains(&y);
+        let found = self.spots.iter().rev().find(|(rect, clip, ..)| holds(rect) && clip.as_ref().is_none_or(holds));
+        found.map(|(_, _, target, into)| (target.clone(), into.clone()))
+    }
+}
 
 fn files_format() -> FORMATETC {
     FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
@@ -34,7 +82,7 @@ fn carries_files(data: &IDataObject) -> bool {
 }
 
 /// The paths in a drop. Whatever cannot be read is left out.
-fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
+pub(crate) fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     // SAFETY: the storage medium returned by GetData is released exactly once; its
     // global handle is the HDROP the shell documents for CF_HDROP and stays valid until
@@ -57,69 +105,255 @@ fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
     paths
 }
 
-#[implement(IDropTarget)]
-struct Target {
-    /// Whether the drag now over the window carries files at all.
-    files: AtomicBool,
-}
-
-impl Target_Impl {
-    fn answer(&self, effect: *mut DROPEFFECT) {
-        let offered = if self.files.load(Ordering::Relaxed) { DROPEFFECT_LINK } else { DROPEFFECT_NONE };
-        // SAFETY: OLE passes a valid pointer for the effect; a null one is skipped.
-        if let Some(effect) = unsafe { effect.as_mut() } {
-            *effect = offered;
-        }
+/// The shell's own taker of what is dropped into `dir`: the one File Explorer uses.
+fn shell_taker(dir: &Path) -> Option<IDropTarget> {
+    let name = wide(dir).ok()?;
+    // SAFETY: the path is NUL-terminated and outlives the calls; COM is initialised on
+    // this thread, the only one drags are answered on.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
+        item.BindToHandler(None, &BHID_SFUIObject).ok()
     }
 }
 
-impl IDropTarget_Impl for Target_Impl {
-    fn DragEnter(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        let files = data.as_ref().is_some_and(carries_files);
-        self.files.store(files, Ordering::Relaxed);
-        self.answer(effect);
-        if files {
-            dispatch(Event::DragOver(true));
+/// The place the dragged files are over, and the shell's taker when it is a directory.
+struct Over {
+    target: Target,
+    into: DropInto,
+    shell: Option<IDropTarget>,
+}
+
+/// What a surface that takes files in knows while they are dragged over it.
+struct Zone {
+    hwnd: HWND,
+    map: Rc<RefCell<DropMap>>,
+    /// Draws the picture of what is dragged while it is over the window.
+    helper: Option<IDropTargetHelper>,
+    /// What is being dragged over the window, when it is files.
+    data: Option<IDataObject>,
+    over: Option<Over>,
+    /// The application has heard that files are over the window. It hears of them as
+    /// they arrive, over a place or not: a panel out of view has no places yet, and is
+    /// brought out by this.
+    told: bool,
+    /// The buttons and keys held when the drag was last heard of. At the drop the
+    /// button is up already, and a place first come to then is still told of it: by
+    /// the button the shell knows a plain drag from one that asks what to do.
+    held: MODIFIERKEYS_FLAGS,
+}
+
+thread_local! {
+    /// The surfaces that take files in. OLE answers drags on the thread that registered
+    /// the window, which is this one; the object it calls holds nothing but the
+    /// surface's number.
+    static ZONES: RefCell<Vec<(WindowId, Zone)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Looks at, or changes, what is known of `window`. Nothing that calls out, to the shell
+/// or to the application, is done inside: either may come back in here.
+fn zone<R>(window: WindowId, with: impl FnOnce(&mut Zone) -> R) -> Option<R> {
+    ZONES.with_borrow_mut(|zones| zones.iter_mut().find(|(id, _)| *id == window).map(|(_, zone)| with(zone)))
+}
+
+fn point(pt: &POINTL) -> POINT {
+    POINT { x: pt.x, y: pt.y }
+}
+
+/// Goes to the place under `pt`, telling the place left and the place come to.
+/// `allowed` is what the source of the drag lets be done with it.
+fn come_to(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROPEFFECT) {
+    let known = zone(window, |zone| Some((zone.data.clone()?, zone.hwnd, Rc::clone(&zone.map))));
+    let Some((data, hwnd, map)) = known.flatten() else { return };
+    let mut at = point(pt);
+    // SAFETY: a window of this thread; the point outlives the call.
+    let _ = unsafe { ScreenToClient(hwnd, &mut at) };
+    let spot = map.borrow().at(at.x, at.y);
+    let (told, before) = zone(window, |zone| (zone.told, zone.over.as_ref().map(|over| over.target.clone()))).unwrap_or_default();
+    if told && before == spot.as_ref().map(|(target, _)| target.clone()) {
+        return;
+    }
+    if let Some(Over { shell: Some(shell), .. }) = zone(window, |zone| zone.over.take()).flatten() {
+        // SAFETY: a taker the shell made on this thread.
+        let _ = unsafe { shell.DragLeave() };
+    }
+    let come = spot.map(|(target, into)| {
+        let shell = match &into {
+            DropInto::Dir(dir) => shell_taker(dir),
+            DropInto::Panel => None,
+        };
+        if let Some(shell) = &shell {
+            let mut effect = allowed;
+            // SAFETY: the data object and the effect outlive the call.
+            let _ = unsafe { shell.DragEnter(&data, keys, *pt, &mut effect) };
         }
+        Over { target, into, shell }
+    });
+    let on = come.as_ref().map(|over| over.target.clone());
+    // The shell may let other calls in while it is asked: the files may have left since.
+    let still_here = zone(window, |zone| zone.data.is_some()).unwrap_or(false);
+    if still_here {
+        zone(window, |zone| (zone.over, zone.told) = (come, true));
+        dispatch(Event::DragOver { window, on });
+    } else if let Some(Over { shell: Some(shell), .. }) = come {
+        // SAFETY: a taker the shell made on this thread.
+        let _ = unsafe { shell.DragLeave() };
+    }
+}
+
+/// What letting go here would do, of what the source allows.
+fn answer(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROPEFFECT) -> DROPEFFECT {
+    let over = zone(window, |zone| zone.over.as_ref().map(|over| (over.into.clone(), over.shell.clone()))).flatten();
+    match over {
+        Some((_, Some(shell))) => {
+            let mut effect = allowed;
+            // SAFETY: the effect outlives the call.
+            match unsafe { shell.DragOver(keys, *pt, &mut effect) } {
+                Ok(()) => effect,
+                Err(_) => DROPEFFECT_NONE,
+            }
+        }
+        Some((DropInto::Panel, _)) => DROPEFFECT_LINK,
+        _ => DROPEFFECT_NONE,
+    }
+}
+
+/// The files are gone from over the window, or were let go on it.
+fn left(window: WindowId) {
+    let (over, data) = zone(window, |zone| {
+        zone.told = false;
+        (zone.over.take(), zone.data.take())
+    })
+    .unwrap_or_default();
+    if let Some(Over { shell: Some(shell), .. }) = over {
+        // SAFETY: a taker the shell made on this thread.
+        let _ = unsafe { shell.DragLeave() };
+    }
+    if data.is_some() {
+        dispatch(Event::DragLeft { window });
+    }
+}
+
+fn helper(window: WindowId) -> Option<IDropTargetHelper> {
+    zone(window, |zone| zone.helper.clone()).flatten()
+}
+
+/// Writes `answer` where OLE wants the effect. `answer` is given what was there: the
+/// effects the source of the drag allows.
+fn exchange(effect: *mut DROPEFFECT, answer: impl FnOnce(DROPEFFECT) -> DROPEFFECT) {
+    // SAFETY: OLE passes a valid pointer for the effect; a null one is skipped.
+    if let Some(effect) = unsafe { effect.as_mut() } {
+        *effect = answer(*effect);
+    }
+}
+
+/// What OLE calls while something is dragged over a surface. It only knows which.
+#[implement(IDropTarget)]
+struct Taker {
+    window: WindowId,
+}
+
+impl IDropTarget_Impl for Taker_Impl {
+    fn DragEnter(
+        &self,
+        data: Ref<IDataObject>,
+        keys: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> windows::core::Result<()> {
+        let (window, dragged) = (self.window, data.as_ref());
+        let hwnd = zone(window, |zone| {
+            (zone.data, zone.held) = (dragged.filter(|data| carries_files(data)).cloned(), keys);
+            zone.hwnd
+        });
+        exchange(effect, |allowed| {
+            come_to(window, keys, pt, allowed);
+            let answer = answer(window, keys, pt, allowed);
+            // Whatever is dragged is drawn over the window, taken in or not.
+            if let (Some(helper), Some(data), Some(hwnd)) = (helper(window), dragged, hwnd) {
+                // SAFETY: the window is ours; the data object and the point outlive the call.
+                let _ = unsafe { helper.DragEnter(hwnd, data, &point(pt), answer) };
+            }
+            answer
+        });
         Ok(())
     }
 
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        self.answer(effect);
+    fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let window = self.window;
+        zone(window, |zone| zone.held = keys);
+        exchange(effect, |allowed| {
+            come_to(window, keys, pt, allowed);
+            let answer = answer(window, keys, pt, allowed);
+            if let Some(helper) = helper(window) {
+                // SAFETY: the point outlives the call.
+                let _ = unsafe { helper.DragOver(&point(pt), answer) };
+            }
+            answer
+        });
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
-        if self.files.swap(false, Ordering::Relaxed) {
-            dispatch(Event::DragOver(false));
+        if let Some(helper) = helper(self.window) {
+            // SAFETY: no arguments.
+            let _ = unsafe { helper.DragLeave() };
         }
+        left(self.window);
         Ok(())
     }
 
-    fn Drop(&self, data: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
-        self.answer(effect);
-        if self.files.swap(false, Ordering::Relaxed) {
-            let paths = data.as_ref().map(dropped_paths).unwrap_or_default();
-            dispatch(Event::DragOver(false));
-            dispatch(Event::Dropped(paths));
+    fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> windows::core::Result<()> {
+        let window = self.window;
+        // SAFETY: OLE passes a valid pointer for the effect; without one nothing is allowed.
+        let allowed = unsafe { effect.as_ref() }.copied().unwrap_or(DROPEFFECT_NONE);
+        let held = zone(window, |zone| zone.held).unwrap_or(keys);
+        come_to(window, held, pt, allowed);
+        let (over, carried) = zone(window, |zone| (zone.over.take(), zone.data.is_some())).unwrap_or_default();
+        if let (Some(helper), Some(data)) = (helper(window), data.as_ref()) {
+            // SAFETY: the data object and the point outlive the call.
+            let _ = unsafe { helper.Drop(data, &point(pt), allowed) };
         }
+        match (over, data.as_ref().filter(|_| carried)) {
+            // The shell's taker is given the effects the source allows, and says in
+            // their place what it did.
+            (Some(Over { shell: Some(shell), .. }), Some(data)) => {
+                // SAFETY: the data object and the effect outlive the call.
+                if unsafe { shell.Drop(data, keys, *pt, effect) }.is_err() {
+                    exchange(effect, |_| DROPEFFECT_NONE);
+                }
+            }
+            (Some(Over { into: DropInto::Panel, .. }), Some(data)) => {
+                exchange(effect, |_| DROPEFFECT_LINK);
+                dispatch(Event::Dropped(dropped_paths(data)));
+            }
+            _ => exchange(effect, |_| DROPEFFECT_NONE),
+        }
+        left(window);
         Ok(())
     }
 }
 
 /// While this lives, files dragged over the surface are reported as
-/// [`Event::DragOver`] and [`Event::Dropped`].
+/// [`Event::DragOver`] and [`Event::DragLeft`], taken in by the directories the surface
+/// shows, and reported as [`Event::Dropped`] where they are let go to be put on the panel.
 pub struct DropZone {
     hwnd: HWND,
+    window: WindowId,
 }
 
 impl DropZone {
-    pub fn new(surface: &Surface) -> Result<Self> {
+    /// Drags over `surface` are reported for `window`.
+    pub fn new(surface: &Surface, window: WindowId) -> Result<Self> {
         let hwnd = surface.hwnd();
-        let target: IDropTarget = Target { files: AtomicBool::new(false) }.into();
+        // SAFETY: COM is initialised on this thread. Without the helper files are still
+        // taken in; only their picture is not drawn over the window.
+        let helper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
+        let target: IDropTarget = Taker { window }.into();
         // SAFETY: the window belongs to this thread, on which OLE is initialised.
         unsafe { RegisterDragDrop(hwnd, &target)? };
-        Ok(Self { hwnd })
+        let zone = Zone { hwnd, map: surface.drops(), helper, data: None, over: None, told: false, held: MODIFIERKEYS_FLAGS(0) };
+        ZONES.with_borrow_mut(|zones| zones.push((window, zone)));
+        Ok(Self { hwnd, window })
     }
 }
 
@@ -127,6 +361,7 @@ impl Drop for DropZone {
     fn drop(&mut self) {
         // SAFETY: revoking a registration this value made; failing is harmless.
         let _ = unsafe { RevokeDragDrop(self.hwnd) };
+        ZONES.with_borrow_mut(|zones| zones.retain(|(id, _)| *id != self.window));
     }
 }
 
@@ -134,26 +369,19 @@ impl Drop for DropZone {
 mod tests {
     use std::path::Path;
 
-    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
-    use windows::core::{HSTRING, PCWSTR};
+    use loftbar_core::geom::{Rect, Size};
+    use loftbar_core::scene::DropSpot;
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
 
     use super::*;
+    use crate::drag::data_object;
     use crate::shell::com_apartment;
-
-    /// What File Explorer hands over when this file is dragged out of it.
-    fn dragged(path: &str) -> IDataObject {
-        let name = HSTRING::from(path);
-        // SAFETY: COM is initialised by the caller; the path string outlives the call.
-        unsafe {
-            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).expect("the file exists");
-            item.BindToHandler(None, &BHID_DataObject).expect("a data object")
-        }
-    }
 
     #[test]
     fn a_file_dragged_from_explorer_arrives_as_its_path() {
         let _com = com_apartment();
-        let data = dragged("C:\\Windows\\explorer.exe");
+        let data = data_object(&[PathBuf::from("C:\\Windows\\explorer.exe")]).expect("the file exists");
         assert!(carries_files(&data));
         let paths = dropped_paths(&data);
         assert_eq!(paths.len(), 1);
@@ -163,8 +391,194 @@ mod tests {
     #[test]
     fn a_dragged_folder_arrives_as_its_path_too() {
         let _com = com_apartment();
-        let paths = dropped_paths(&dragged("C:\\Windows"));
+        let paths = dropped_paths(&data_object(&[PathBuf::from("C:\\Windows")]).expect("the folder exists"));
         assert_eq!(paths.len(), 1);
         assert!(paths[0].is_dir());
+    }
+
+    #[test]
+    fn the_place_under_the_pointer_is_the_topmost_one_within_its_clip() {
+        let spot = |target: Target, rect: Rect, clip, into| DropSpot { target, rect, clip, into };
+        let dir = |name: &str| DropInto::Dir(PathBuf::from(name));
+        let scene = Scene {
+            size: Size::new(400.0, 300.0),
+            clips: vec![Rect::new(0.0, 100.0, 400.0, 100.0)],
+            drops: vec![
+                spot(Target::Flyout, Rect::new(0.0, 0.0, 400.0, 300.0), None, dir("C:\\here")),
+                spot(Target::Item("sub".into()), Rect::new(10.0, 80.0, 100.0, 60.0), Some(0), dir("C:\\here\\sub")),
+            ],
+            ..Scene::default()
+        };
+        let mut map = DropMap::default();
+        map.set(&scene, 2.0);
+        let at = |x, y| map.at(x, y).map(|(target, _)| target);
+        assert_eq!(at(40, 240), Some(Target::Item("sub".into())), "in pixels, twice the DIPs");
+        assert_eq!(at(40, 180), Some(Target::Flyout), "the part of the tile scrolled out of view is not there");
+        assert_eq!(at(700, 500), Some(Target::Flyout));
+        assert_eq!(at(900, 100), None, "beside the window");
+        map.clear();
+        assert_eq!(map.at(40, 240).map(|(target, _)| target), None);
+    }
+
+    /// A directory of its own for a test, removed with what is in it at the end.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("loftbar-drop-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch directory");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Lets the messages of this thread through until `done`, as the program's loop
+    /// does: the shell works on a thread of its own and talks back through them.
+    fn wait_until(done: impl Fn() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            let mut message = MSG::default();
+            // SAFETY: the message outlives the calls; it is this thread's own queue.
+            unsafe {
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn files_dragged_over_a_surface_go_where_the_place_under_them_says() {
+        use loftbar_core::model::TabId;
+        use windows::Win32::System::Ole::DROPEFFECT_LINK;
+
+        let _com = com_apartment();
+        let scratch = Scratch::new("zone");
+        let (from, into) = (scratch.0.join("from"), scratch.0.join("into"));
+        std::fs::create_dir_all(&from).expect("dirs");
+        std::fs::create_dir_all(&into).expect("dirs");
+        std::fs::write(from.join("note.txt"), "words").expect("a file");
+
+        // A panel with one folder on it. The window is not there, so points are taken
+        // as they come: as if it stood in the corner of the screen.
+        let folder = Target::Tab(TabId(1));
+        let spot = |target: &Target, rect, into| DropSpot { target: target.clone(), rect, clip: None, into };
+        let scene = Scene {
+            size: Size::new(200.0, 40.0),
+            drops: vec![
+                spot(&Target::Panel, Rect::new(0.0, 0.0, 200.0, 40.0), DropInto::Panel),
+                spot(&folder, Rect::new(50.0, 0.0, 50.0, 40.0), DropInto::Dir(into.clone())),
+            ],
+            ..Scene::default()
+        };
+        let map = Rc::new(RefCell::new(DropMap::default()));
+        map.borrow_mut().set(&scene, 1.0);
+        let window = WindowId(77);
+        let zone = Zone { hwnd: HWND::default(), map, helper: None, data: None, over: None, told: false, held: MODIFIERKEYS_FLAGS(0) };
+        ZONES.with_borrow_mut(|zones| zones.push((window, zone)));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hears = Rc::clone(&heard);
+        crate::app::listen(move |event| {
+            hears.borrow_mut().push(match event {
+                Event::DragOver { on, .. } => format!("over {on:?}"),
+                Event::DragLeft { .. } => "left".to_owned(),
+                Event::Dropped(paths) => format!("dropped {}", paths.len()),
+                _ => "something else".to_owned(),
+            });
+        });
+
+        let taker: IDropTarget = Taker { window }.into();
+        let data = data_object(&[from.join("note.txt")]).expect("a data object");
+        let (held, let_go) = (MODIFIERKEYS_FLAGS(1), MODIFIERKEYS_FLAGS(0));
+        let all = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+        let at = |x| POINTL { x, y: 10 };
+        // SAFETY: the data object and the effects outlive the calls.
+        unsafe {
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(300), &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_NONE, "beside every place nothing is taken");
+            let mut effect = all;
+            taker.DragOver(held, at(10), &mut effect).expect("over the panel's ground");
+            assert_eq!(effect, DROPEFFECT_LINK, "put on the panel, the files stay where they are");
+            let mut effect = all;
+            taker.DragOver(held, at(60), &mut effect).expect("over the folder");
+            assert_eq!(effect, DROPEFFECT_MOVE, "the shell answers for the folder: on one drive it moves");
+            let mut effect = all;
+            taker.DragOver(held, at(70), &mut effect).expect("still over the folder");
+            let mut effect = all;
+            taker.Drop(&data, let_go, at(70), &mut effect).expect("dropped");
+        }
+        let moved = into.join("note.txt");
+        wait_until(|| moved.is_file() && !from.join("note.txt").exists());
+        assert!(moved.is_file() && !from.join("note.txt").exists(), "moved into the folder under the pointer");
+        let said = heard.borrow().join(", ");
+        assert_eq!(said, format!("over None, over Some(Panel), over Some({folder:?}), left"), "each place is told once");
+
+        // Let go over the panel's own ground, the files are handed on to be put there.
+        heard.borrow_mut().clear();
+        let data = data_object(&[moved]).expect("a data object");
+        // SAFETY: as above.
+        unsafe {
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered");
+            let mut effect = all;
+            taker.Drop(&data, let_go, at(10), &mut effect).expect("dropped");
+            assert_eq!(effect, DROPEFFECT_LINK);
+        }
+        assert_eq!(heard.borrow().join(", "), "over Some(Panel), dropped 1, left");
+        assert!(into.join("note.txt").is_file(), "nothing happened to the file itself");
+
+        // What is not files is not taken in anywhere.
+        heard.borrow_mut().clear();
+        // SAFETY: as above; a drag that carries no data object at all.
+        unsafe {
+            let mut effect = all;
+            taker.DragEnter(None, held, at(60), &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_NONE);
+            taker.DragLeave().expect("left");
+        }
+        assert!(heard.borrow().is_empty(), "the application hears nothing of it");
+    }
+
+    #[test]
+    fn what_is_let_go_over_a_directory_is_moved_into_it_by_the_shell() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("move");
+        let (from, into) = (scratch.0.join("from"), scratch.0.join("into"));
+        std::fs::create_dir_all(&from).expect("dirs");
+        std::fs::create_dir_all(&into).expect("dirs");
+        std::fs::write(from.join("note.txt"), "words").expect("a file");
+
+        let data = data_object(&[from.join("note.txt")]).expect("a data object");
+        let taker = shell_taker(&into).expect("the shell takes drops into a directory");
+        // As OLE tells it: the left button held while the files are over the directory,
+        // and let go at the drop. Without the button the shell would take this for a
+        // drag with the right one, and ask in a menu what to do.
+        let (at, held, let_go) = (POINTL { x: 0, y: 0 }, MODIFIERKEYS_FLAGS(1), MODIFIERKEYS_FLAGS(0));
+        let both = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        // SAFETY: the data object and the effects outlive the calls.
+        unsafe {
+            let mut effect = both;
+            taker.DragEnter(&data, held, at, &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_MOVE, "on one drive the shell moves, as File Explorer does");
+            let mut effect = both;
+            taker.DragOver(held, at, &mut effect).expect("over");
+            let mut effect = both;
+            taker.Drop(&data, let_go, at, &mut effect).expect("dropped");
+        }
+        let moved = into.join("note.txt");
+        wait_until(|| moved.is_file() && !from.join("note.txt").exists());
+        assert!(moved.is_file() && !from.join("note.txt").exists(), "moved, not copied");
+        assert_eq!(std::fs::read_to_string(moved).expect("the file"), "words");
     }
 }

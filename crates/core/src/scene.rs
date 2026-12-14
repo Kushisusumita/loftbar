@@ -211,6 +211,24 @@ pub struct EditSlot {
     pub on_select: Rgba,
 }
 
+/// What takes in the files that are let go over a place.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropInto {
+    /// They go into this directory, the way they would in File Explorer.
+    Dir(PathBuf),
+    /// They are put on the panel: a folder as itself, a file as the folder it lies in.
+    Panel,
+}
+
+/// A place that files can be dragged to and let go over.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropSpot {
+    pub target: Target,
+    pub rect: Rect,
+    pub clip: Option<usize>,
+    pub into: DropInto,
+}
+
 /// The scrollable area of a scene, if it has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollInfo {
@@ -228,6 +246,8 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     /// Later hits are on top.
     pub hits: Vec<Hit>,
+    /// Where files can be let go. Later ones are on top.
+    pub drops: Vec<DropSpot>,
     pub edit: Option<EditSlot>,
     pub scroll: ScrollInfo,
     /// How the whole surface arrives when it goes from hidden to shown.
@@ -242,6 +262,11 @@ impl Scene {
     /// The topmost hit under `at`, honouring clips.
     pub fn hit_at(&self, at: crate::geom::Point) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| h.rect.contains(at) && h.clip.is_none_or(|c| self.clips[c].contains(at)))
+    }
+
+    /// The topmost place under `at` that takes in files, honouring clips.
+    pub fn drop_at(&self, at: crate::geom::Point) -> Option<&DropSpot> {
+        self.drops.iter().rev().find(|d| d.rect.contains(at) && d.clip.is_none_or(|c| self.clips[c].contains(at)))
     }
 }
 
@@ -284,6 +309,11 @@ impl<'a> Builder<'a> {
 
     pub fn finish(self) -> Scene {
         self.scene
+    }
+
+    /// Marks `rect` as a place where files can be let go, and says what takes them.
+    pub fn drop_spot(&mut self, target: &Target, rect: Rect, clip: Option<usize>, into: DropInto) {
+        self.scene.drops.push(DropSpot { target: target.clone(), rect, clip, into });
     }
 
     pub fn set_scroll(&mut self, scroll: ScrollInfo) {
