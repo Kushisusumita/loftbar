@@ -183,6 +183,7 @@ pub const KO: Strings = Strings {
     view_large: "큰 아이콘",
     view_details: "자세히",
     view_mosaic: "모자이크",
+    view_columns: "열",
     view_button: "보기 버튼",
     sort_by: "정렬 기준",
     sort_name: "이름",

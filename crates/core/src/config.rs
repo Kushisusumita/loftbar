@@ -178,10 +178,13 @@ pub enum ViewMode {
     /// Pictures laid as a wall: columns of one width, every picture as tall as its own
     /// proportions make it, each put where the wall is lowest.
     Mosaic,
+    /// Columns side by side, as in the Finder of a Mac: each folder on the way down
+    /// has a column of its own, with what is in it in the column to its right.
+    Columns,
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 4] = [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::Mosaic];
+    pub const ALL: [ViewMode; 5] = [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::Mosaic, ViewMode::Columns];
 }
 
 /// What the entries of a folder window are ordered by. Folders always come first.

@@ -329,6 +329,7 @@ fn view_menu(s: &AppState) -> Vec<MenuItem> {
         ViewMode::Large => (t.view_large, Icon::Img),
         ViewMode::Details => (t.view_details, Icon::List),
         ViewMode::Mosaic => (t.view_mosaic, Icon::Mosaic),
+        ViewMode::Columns => (t.view_columns, Icon::Columns),
     };
     let entry = |view: &ViewMode| item(named(*view).0, named(*view).1, MenuAction::SetView(*view)).checked(s.behavior.view == *view);
     ViewMode::ALL.iter().map(entry).collect()

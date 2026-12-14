@@ -54,11 +54,13 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
   in a folder window or on the window itself, and they go there: Windows moves or copies them, with
   its own Ctrl, Shift and right-button rules. A copy that is still under way is seen through when the
   program is closed. Hold files over a folder of the panel for a moment and it opens under them.
-- **Four ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
+- **Five ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
   themselves one can look at; a table with the date, kind and size of every entry, whose column
-  titles order the folder; or a mosaic, a wall of pictures in which each keeps its own proportions,
-  with Ctrl and the wheel to bring them closer. A folder of thousands of pictures opens at once and
-  scrolls smoothly: only what is in view is drawn and fetched.
+  titles order the folder; a mosaic, a wall of pictures in which each keeps its own proportions,
+  with Ctrl and the wheel to bring them closer; or columns, as in the Finder of a Mac, where every
+  folder on the way down keeps a column of its own beside what is in it. A folder of thousands of
+  entries opens at once and scrolls smoothly: only what is in view is drawn and fetched. Hidden items
+  can be shown (Ctrl+H) and file name extensions put away.
 - **Keeps up with the disk.** A folder window shows what its directory holds now, not what it held
   when it was opened. A panel folder whose directory was renamed or moved on its drive is followed
   there, by whatever program it was moved. One whose directory has been deleted leaves the panel and
