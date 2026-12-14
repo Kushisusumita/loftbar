@@ -772,7 +772,10 @@ impl Shell {
     fn watch_folders(&mut self) {
         let mut wanted: Vec<PathBuf> = Vec::new();
         let folders = self.state.pinned().flat_map(|f| [f.path.parent().map(Path::to_path_buf), Some(f.path.clone())]);
-        for dir in folders.flatten().chain(self.state.open_dir()) {
+        // In the view in columns the directories above the open one are on show too.
+        let above = self.state.open.as_ref().map_or(0, |open| open.panes.len());
+        let columns = (0..above).filter_map(|level| self.state.dir_at(level));
+        for dir in folders.flatten().chain(columns).chain(self.state.open_dir()) {
             if !wanted.contains(&dir) {
                 wanted.push(dir);
             }

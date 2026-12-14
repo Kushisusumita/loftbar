@@ -3668,3 +3668,209 @@ fn the_rename_field_holds_the_whole_name_even_where_endings_are_not_shown() {
     app.item_menu("Отчёт.docx", "Переименовать");
     assert_eq!(app.open().rename.as_ref().map(|r| r.value.as_str()), Some("Отчёт.docx"), "what a file is, is not changed blindly");
 }
+
+// ── Columns ─────────────────────────────────────────────────────────────────────
+
+impl App {
+    /// A panel whose folder windows show the way down in columns.
+    fn columns() -> Self {
+        let mut app = Self::new();
+        app.s.behavior.view = ViewMode::Columns;
+        app
+    }
+
+    /// Delivers the listing of a directory, whichever column shows it.
+    fn list_dir(&mut self, dir: &str, entries: Vec<Entry>) -> Vec<Effect> {
+        let total = entries.len();
+        self.send(Msg::Listed { dir: dir.into(), result: Ok(entries), total })
+    }
+
+    fn levels(&self) -> Vec<usize> {
+        view::flyout::layout(&self.s, &MonoMeasure).expect("a layout").panes.iter().map(|pane| pane.level).collect()
+    }
+}
+
+fn listed(effects: &[Effect]) -> Vec<String> {
+    let dir = |effect: &Effect| match effect {
+        Effect::ListDir(dir) => Some(dir.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    effects.iter().filter_map(dir).collect()
+}
+
+#[test]
+fn a_folder_entered_in_columns_keeps_its_parent_beside_it() {
+    let mut app = App::columns();
+    app.open_with(WORK, work_files());
+    assert_eq!(app.levels(), [0], "the folder of the panel alone, to begin with");
+
+    let effects = app.click(Target::Item("Архив".into()));
+    assert_eq!(app.open().rel, ["Архив"]);
+    assert_eq!(app.levels(), [0, 1], "its parent has the column to the left");
+    assert_eq!(app.open().panes[0].listing.entries().len(), 3, "with what was read for it, not read again first");
+    assert_eq!(app.open().listing, Listing::Loading);
+    assert!(listed(&effects).contains(&"C:\\Работа\\Архив".to_owned()));
+
+    app.list_dir("C:\\Работа\\Архив", vec![dir("2023"), file("старое.txt")]);
+    let scene = app.wall_scene();
+    assert!(scene.has_text("Отчёт.docx") && scene.has_text("старое.txt"), "both columns are on show");
+    assert!(scene.has_hit(&Target::PaneItem(0, "Архив".into())) && scene.has_hit(&Target::Item("2023".into())));
+    let parent = scene.hit_rect(&Target::PaneItem(0, "Бюджет.xlsx".into()));
+    let child = scene.hit_rect(&Target::Item("старое.txt".into()));
+    assert!(child.x > parent.right(), "side by side: {parent:?} {child:?}");
+}
+
+#[test]
+fn a_folder_clicked_in_a_column_above_replaces_what_lay_below_it() {
+    let mut app = App::columns();
+    app.open_with(WORK, vec![dir("Архив"), dir("Проекты"), file("a.txt")]);
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", vec![dir("2023")]);
+    app.click(Target::Item("2023".into()));
+    app.list_dir("C:\\Работа\\Архив\\2023", vec![file("old.txt")]);
+    assert_eq!(app.levels(), [0, 1, 2]);
+
+    let effects = app.click(Target::PaneItem(0, "Проекты".into()));
+    assert_eq!(app.open().rel, ["Проекты"]);
+    assert_eq!(app.levels(), [0, 1], "the columns of the other way down are gone");
+    assert!(listed(&effects).contains(&"C:\\Работа\\Проекты".to_owned()));
+    assert_eq!(app.open().panes[0].listing.entries().len(), 3, "the column that was clicked in stays as it was");
+}
+
+#[test]
+fn a_file_clicked_in_a_column_above_is_opened_from_where_it_lies() {
+    let mut app = App::columns();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    let effects = app.click(Target::PaneItem(0, "Отчёт.docx".into()));
+    assert!(effects.contains(&Effect::Open("C:\\Работа\\Отчёт.docx".into())));
+}
+
+#[test]
+fn going_back_up_in_columns_shows_at_once_what_was_read_before() {
+    let mut app = App::columns();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", vec![file("старое.txt")]);
+
+    app.key(Key::Left);
+    assert!(app.open().rel.is_empty());
+    assert_eq!(app.open().listing.entries().len(), 3, "no blocks standing in: the column was there all along");
+    assert!(app.open().panes.is_empty());
+    app.list_dir("C:\\Работа", work_files());
+    assert_eq!(app.cursor_name().as_deref(), Some("Архив"), "the keyboard is on the folder it came out of");
+
+    app.key(Key::Right);
+    assert_eq!(app.open().rel, ["Архив"], "and right goes into the folder the keyboard is on");
+    app.key(Key::Left);
+    app.list_dir("C:\\Работа", work_files());
+    app.key(Key::Down);
+    app.key(Key::Right);
+    assert!(app.open().rel.is_empty(), "a file is not gone into");
+}
+
+#[test]
+fn the_column_of_a_directory_above_keeps_up_with_the_disk() {
+    let mut app = App::columns();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", vec![file("старое.txt")]);
+
+    let effects = app.send(Msg::Timer(TimerId::Refresh));
+    let read = listed(&effects);
+    assert!(read.contains(&"C:\\Работа".to_owned()) && read.contains(&"C:\\Работа\\Архив".to_owned()), "both columns are read: {read:?}");
+    app.list_dir("C:\\Работа", vec![dir("Архив"), file("новое.txt")]);
+    assert!(app.wall_scene().has_text("новое.txt"));
+    assert_eq!(app.open().listing.entries().len(), 1, "the column of the directory the window is in is not touched by it");
+}
+
+#[test]
+fn the_wheel_turns_the_column_the_pointer_is_over() {
+    let mut app = App::columns();
+    let many: Vec<Entry> = std::iter::once(dir("Архив")).chain((0..80).map(|n| file(&format!("f{n:03}.txt")))).collect();
+    app.open_with(WORK, many);
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", (0..80).map(|n| file(&format!("g{n:03}.txt"))).collect());
+
+    app.pointer(PointerKind::Enter, Target::PaneItem(0, "f001.txt".into()));
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 200.0 });
+    assert_eq!((app.open().panes[0].scroll, app.open().scroll), (200.0, 0.0));
+
+    app.pointer(PointerKind::Enter, Target::Item("g001.txt".into()));
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 90.0 });
+    assert_eq!((app.open().panes[0].scroll, app.open().scroll), (200.0, 90.0));
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 1e6 });
+    app.pointer(PointerKind::Enter, Target::Pane(0));
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 1e6 });
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("a layout");
+    assert_eq!(app.open().panes[0].scroll, l.panes[0].scroll.max, "no further than the column is long");
+}
+
+#[test]
+fn only_the_last_three_directories_of_the_way_down_have_columns() {
+    let mut app = App::columns();
+    app.open_with(WORK, vec![dir("a")]);
+    for (at, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        app.click(Target::Item(name.into()));
+        let here = format!("C:\\Работа\\{}", ["a", "b", "c", "d"][..=at].join("\\"));
+        let next = ["b", "c", "d", "e"][at];
+        app.list_dir(&here, vec![dir(next)]);
+    }
+    assert_eq!(app.open().rel.len(), 4);
+    assert_eq!(app.levels(), [2, 3, 4]);
+    assert_eq!(app.open().panes.len(), 4, "the others are kept, for the way back");
+}
+
+#[test]
+fn choosing_columns_for_a_folder_on_show_reads_the_directories_above_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", vec![file("старое.txt")]);
+    assert!(app.open().panes.is_empty(), "no other view keeps them");
+
+    app.click(Target::ViewButton);
+    let effects = app.pick("Колонки");
+    assert_eq!(app.open().panes.len(), 1);
+    assert!(listed(&effects).contains(&"C:\\Работа".to_owned()));
+    app.list_dir("C:\\Работа", work_files());
+    assert!(app.wall_scene().has_hit(&Target::PaneItem(0, "Архив".into())));
+
+    app.click(Target::ViewButton);
+    app.pick("Таблица");
+    assert!(app.open().panes.is_empty() && app.levels().is_empty());
+}
+
+#[test]
+fn a_column_of_thousands_makes_only_the_lines_that_show() {
+    let mut app = App::columns();
+    let many: Vec<Entry> = std::iter::once(dir("Архив")).chain((0..5000).map(|n| file(&format!("f{n:04}.txt")))).collect();
+    app.open_with(WORK, many);
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", (0..5000).map(|n| file(&format!("g{n:04}.txt"))).collect());
+    let scene = app.wall_scene();
+    assert!(scene.hits.len() < 60, "{} hits for two columns of five thousand", scene.hits.len());
+}
+
+#[test]
+fn what_a_search_finds_in_the_view_in_columns_is_shown_as_a_table() {
+    let mut app = App::columns();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "отч".into(), entries: vec![file("Архив\\Отчёт 2023.docx")]
+    });
+    assert!(app.levels().is_empty(), "it comes from many directories at once");
+    assert!(app.wall_scene().has_hit(&Target::Item("Архив\\Отчёт 2023.docx".into())));
+}
+
+#[test]
+fn a_folder_in_a_column_above_takes_files_in() {
+    let mut app = App::columns();
+    app.open_with(WORK, vec![dir("Архив"), dir("Проекты")]);
+    app.click(Target::Item("Архив".into()));
+    app.list_dir("C:\\Работа\\Архив", vec![file("старое.txt")]);
+    let spots = app.flyout_spots();
+    assert!(spots.contains(&(Target::PaneItem(0, "Проекты".into()), into("C:\\Работа\\Проекты"))), "{spots:?}");
+}

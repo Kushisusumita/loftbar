@@ -38,6 +38,10 @@ pub enum Target {
     SortButton,
     Item(String),
     ItemMore(String),
+    /// A column of the view in columns that shows a directory above the one the window
+    /// is in, counted from the top; and an entry in such a column.
+    Pane(usize),
+    PaneItem(usize, String),
     MoveCancel,
     MoveHere,
     AskCancel,

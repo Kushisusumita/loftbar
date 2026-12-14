@@ -428,6 +428,12 @@ impl Cx<'_> {
     // ── Pointer ─────────────────────────────────────────────────────────────────
 
     fn enter(&mut self, target: &Target) {
+        // The wheel turns the column the pointer is over.
+        let over = match target {
+            Target::Pane(level) | Target::PaneItem(level, _) => Some(*level),
+            _ => None,
+        };
+        self.with_open(|open| open.over_pane = over.filter(|level| *level < open.panes.len()));
         let Target::Tab(id) = target else { return };
         let idle = self.s.menu.is_none() && self.s.tab_rename.is_none() && self.s.confirm.is_none() && self.s.drag.is_none();
         let closed = self.s.open.as_ref().is_none_or(|o| o.tab != *id);
@@ -504,6 +510,8 @@ impl Cx<'_> {
                 self.sort_by(by, turned);
             }
             Target::Item(name) => self.click_item(&name, p.mods),
+            Target::PaneItem(level, name) => self.click_pane_item(level, &name),
+            Target::Pane(_) => {}
             Target::ItemMore(name) if self.s.moving.is_none() => {
                 self.menu_is_for(&name);
                 self.open_menu(MenuKind::Item(name), Anchor::Under(p.rect));
@@ -598,6 +606,15 @@ impl Cx<'_> {
             }
             Surface::Panel => {}
             Surface::Flyout => {
+                // Over the column of a directory above, that column is turned.
+                let above = self.s.open.as_ref().and_then(|open| open.over_pane);
+                let l = above.and_then(|_| view::flyout::layout(self.s, self.measure));
+                let pane =
+                    above.zip(l).and_then(|(level, l)| l.panes.iter().find(|pane| pane.level == level).map(|pane| (level, pane.scroll)));
+                if let Some((level, info)) = pane {
+                    self.with_open(|open| open.panes[level].scroll = clamp_scroll(open.panes[level].scroll + delta, info));
+                    return;
+                }
                 let info = view::flyout::scroll_info(self.s, self.measure);
                 self.with_open(|open| open.scroll = clamp_scroll(open.scroll + delta, info));
             }
@@ -706,6 +723,7 @@ impl Cx<'_> {
         let only = |ctrl, shift, alt| mods == Mods { ctrl, shift, alt };
         let found = open.searched();
         let depth = open.rel.len();
+        let columns = self.s.behavior.view == ViewMode::Columns && !found;
         let here = self.under_cursor();
         match key {
             Key::Char('f') if only(true, false, false) => self.start_search(),
@@ -718,6 +736,16 @@ impl Cx<'_> {
             Key::Tab if mods.ctrl && !mods.alt => self.next_tab(if mods.shift { -1 } else { 1 }),
             // Up a level: Backspace as in File Explorer, Alt+Left and Alt+Up as everywhere.
             Key::Back if plain && depth > 0 => self.go_up(),
+            // In columns, left is the column of the folder above and right is into the
+            // folder the keyboard is on: the way the Finder walks them.
+            Key::Left if plain && columns && depth > 0 => self.go_up(),
+            Key::Left if plain && columns => {}
+            Key::Right if plain && columns => {
+                if let Some(name) = here.filter(|name| self.entry(name).is_some_and(Entry::is_dir)) {
+                    self.activate_item(&name);
+                    self.with_open(|open| open.cursor = open.cursor.or(Some(0)));
+                }
+            }
             Key::Left | Key::Up if only(false, false, true) && depth > 0 => self.go_up(),
             Key::Enter if only(false, false, true) => {
                 if let Some(name) = here {
@@ -935,6 +963,10 @@ impl Cx<'_> {
         if let Some(dir) = self.s.open_dir() {
             self.out.push(Effect::ListDir(dir));
         }
+        // The columns of the directories above are read along with it.
+        let above = self.s.open.as_ref().map_or(0, |open| open.panes.len());
+        let dirs: Vec<PathBuf> = (0..above).filter_map(|level| self.s.dir_at(level)).collect();
+        self.out.extend(dirs.into_iter().map(Effect::ListDir));
     }
 
     /// A count came back: the folder's directory holds so many entries, or is gone.
@@ -1058,6 +1090,8 @@ impl Cx<'_> {
             selected: Vec::new(),
             anchor: None,
             sizing: Sizing::default(),
+            panes: Vec::new(),
+            over_pane: None,
             generation: self.s.generation,
         });
         self.reveal_tab(id);
@@ -1325,17 +1359,31 @@ impl Cx<'_> {
         self.s.generation += 1;
         let generation = self.s.generation;
         self.s.menu = None;
+        let columns = self.s.behavior.view == ViewMode::Columns;
         self.with_open(|open| {
+            // In the view in columns every directory on the way down has a column. One
+            // that was on the way before is on it still down to where the two ways
+            // part, and keeps what was read for it: nothing blinks that did not change.
+            let same = open.rel.iter().zip(&rel).take_while(|(was, is)| was == is).count();
+            let mut read: Vec<Pane> = std::mem::take(&mut open.panes);
+            read.push(Pane { listing: std::mem::replace(&mut open.listing, Listing::Loading), scroll: open.scroll });
+            let mut kept = |level: usize| match read.get_mut(level) {
+                Some(pane) if columns && level <= same => std::mem::replace(pane, Pane { listing: Listing::Loading, scroll: 0.0 }),
+                _ => Pane { listing: Listing::Loading, scroll: 0.0 },
+            };
+            let panes = if columns { (0..rel.len()).map(&mut kept).collect() } else { Vec::new() };
+            let here = kept(rel.len());
+            // Until the new directory is read the window keeps the room it has.
+            let expected = read.last().map_or(0, |pane| pane.listing.entries().len()).max(here.listing.entries().len());
             *open = OpenFolder {
                 tab: open.tab,
                 rel,
-                listing: Listing::Loading,
-                // Until the new directory is read the window keeps the room it has.
-                expected: open.shown().len(),
+                listing: here.listing,
+                expected,
                 cursor: None,
                 pending_cursor: None,
                 total: 0,
-                scroll: 0.0,
+                scroll: here.scroll,
                 rename: None,
                 ask: None,
                 dying: Vec::new(),
@@ -1345,10 +1393,61 @@ impl Cx<'_> {
                 selected: Vec::new(),
                 anchor: None,
                 sizing: Sizing::default(),
+                panes,
+                over_pane: None,
                 generation,
             };
+            open.total = open.listing.entries().len();
         });
         self.refresh();
+    }
+
+    /// The view in columns was chosen, or left, for a folder on show: the directories
+    /// above the one the window is in get their columns, to be read, or lose them.
+    fn set_panes(&mut self) {
+        let columns = self.s.behavior.view == ViewMode::Columns;
+        self.with_open(|open| {
+            let above = if columns { open.rel.len() } else { 0 };
+            open.panes = (0..above).map(|_| Pane { listing: Listing::Loading, scroll: 0.0 }).collect();
+            open.over_pane = None;
+        });
+        self.refresh();
+    }
+
+    /// The column of a directory above has just been read: it is turned so that the
+    /// folder the way down goes through shows in it.
+    fn show_the_way(&mut self, level: usize) {
+        let Some(l) = view::flyout::layout(self.s, self.measure) else { return };
+        let Some(pane) = l.panes.iter().find(|pane| pane.level == level) else { return };
+        let (page, most, pitch) = (pane.rect.h, pane.scroll.max, l.pitch);
+        self.with_open(|open| {
+            let through =
+                open.rel.get(level).and_then(|name| open.panes[level].listing.entries().iter().position(|entry| &entry.name == name));
+            if let Some(index) = through {
+                let top = index as f32 * pitch;
+                open.panes[level].scroll = (top - (page - pitch) / 2.0).clamp(0.0, most);
+            }
+        });
+    }
+
+    /// A click on an entry in the column of a directory above: a folder becomes the
+    /// directory the window is in, and what lay below its column is gone; a file is
+    /// opened.
+    fn click_pane_item(&mut self, level: usize, name: &str) {
+        let Some(open) = &self.s.open else { return };
+        let Some(entry) = open.panes.get(level).and_then(|pane| pane.listing.entries().iter().find(|entry| entry.name == name)) else {
+            return;
+        };
+        if entry.is_dir() {
+            let mut rel = open.rel[..level].to_vec();
+            rel.push(name.to_owned());
+            self.navigate(rel);
+        } else if self.s.moving.is_none()
+            && let Some(dir) = self.s.dir_at(level)
+        {
+            self.out.push(Effect::Open(dir.join(name)));
+            self.close_folder();
+        }
     }
 
     fn go_to_depth(&mut self, depth: usize) {
@@ -1494,10 +1593,27 @@ impl Cx<'_> {
                 folder.count = Some(total);
             }
         }
+        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        // An answer for the column of a directory above the one the window is in.
+        let above = self.s.open.as_ref().map_or(0, |open| open.panes.len());
+        if let Some(level) = (0..above).find(|level| self.s.dir_at(*level).as_deref() == Some(dir)) {
+            let listing = match result {
+                Ok(mut entries) => {
+                    sort_entries(&mut entries, sort.0, sort.1);
+                    Listing::Ready(entries)
+                }
+                Err(failure) => Listing::Failed(failure),
+            };
+            let first = self.s.open.as_ref().is_some_and(|open| matches!(open.panes[level].listing, Listing::Loading));
+            self.with_open(|open| open.panes[level].listing = listing);
+            if first {
+                self.show_the_way(level);
+            }
+            return;
+        }
         if self.s.open_dir().as_deref() != Some(dir) {
             return; // An answer for a directory the window has already left.
         }
-        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
         let mosaic = self.s.behavior.view == ViewMode::Mosaic;
         self.with_open(|open| {
             open.dying.clear();
@@ -2014,9 +2130,13 @@ impl Cx<'_> {
                 }
             }
             MenuAction::SetView(view) => {
+                let columns_before = self.s.behavior.view == ViewMode::Columns;
                 self.s.behavior.view = view;
                 self.with_open(|open| (open.scroll, open.cursor, open.sizing.upto) = (0.0, None, 0));
                 self.shape_entries();
+                if columns_before != (view == ViewMode::Columns) {
+                    self.set_panes();
+                }
                 self.save();
             }
             MenuAction::SetLanguage(language) => {

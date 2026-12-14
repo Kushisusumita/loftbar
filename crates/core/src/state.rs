@@ -139,7 +139,20 @@ pub struct OpenFolder {
     pub(crate) anchor: Option<usize>,
     /// How far the reading of picture sizes has got, for the wall of pictures.
     pub(crate) sizing: Sizing,
+    /// In the view in columns: the directories above the one the window is in, from
+    /// the top down, one for every part of `rel`. Empty in every other view.
+    pub panes: Vec<Pane>,
+    /// The column of a directory above that the pointer is over: the wheel turns that
+    /// one. `None` over the column of the directory the window is in.
+    pub(crate) over_pane: Option<usize>,
     pub generation: u32,
+}
+
+/// A directory above the one a folder window is in, shown as a column of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pane {
+    pub listing: Listing,
+    pub scroll: f32,
 }
 
 /// How far the reading of the sizes of pictures has got in what a folder window shows.
@@ -641,8 +654,15 @@ impl AppState {
     /// The directory the open folder window is showing.
     pub fn open_dir(&self) -> Option<PathBuf> {
         let open = self.open.as_ref()?;
+        self.dir_at(open.rel.len())
+    }
+
+    /// The directory `level` parts down from the panel folder the open window belongs
+    /// to: the folder's own at 0, the one the window is in at the full depth.
+    pub fn dir_at(&self, level: usize) -> Option<PathBuf> {
+        let open = self.open.as_ref()?;
         let mut dir = self.folder(open.tab)?.path.clone();
-        dir.extend(&open.rel);
+        dir.extend(open.rel.get(..level)?);
         Some(dir)
     }
 

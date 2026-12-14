@@ -183,6 +183,7 @@ pub const UK: Strings = Strings {
     view_large: "Великі значки",
     view_details: "Таблиця",
     view_mosaic: "Мозаїка",
+    view_columns: "Колонки",
     view_button: "Кнопка вигляду",
     sort_by: "Сортування",
     sort_name: "Ім’я",

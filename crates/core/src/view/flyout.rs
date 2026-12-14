@@ -72,6 +72,12 @@ const STAND_INS_MOST: usize = 40;
 /// A wall is not shown before the pictures at its top have told their sizes, so that
 /// it does not shift under the eye. This many entries count as its top.
 const WALL_TOP: usize = 48;
+/// The view in columns: how many directories are shown side by side, the room between
+/// two columns, the least height of a column, and the least the window is wide.
+const PANES_SHOWN: usize = 3;
+const PANE_GAP: f32 = 16.0;
+const PANE_MIN_H: f32 = 252.0;
+const COLUMNS_WIDTH: f32 = 780.0;
 const CRUMB: TextStyle = TextStyle::new(14.0, Weight::Regular);
 /// The folder a found entry lies in, under its name.
 const PLACE: TextStyle = TextStyle::new(11.0, Weight::Regular);
@@ -90,7 +96,20 @@ pub struct FlyoutLayout {
     pub pitch: f32,
     /// Where every tile stands when the entries are laid as a wall of pictures.
     pub wall: Option<Wall>,
+    /// The columns of the view in columns, from the left: the directories on the way
+    /// down, the one the window is in last. Empty in every other view.
+    pub panes: Vec<PaneLayout>,
     dialog: Option<Rect>,
+}
+
+/// One column of the view in columns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaneLayout {
+    /// How many parts down from the panel folder its directory lies.
+    pub level: usize,
+    /// Where its entries are drawn, in the window.
+    pub rect: Rect,
+    pub scroll: ScrollInfo,
 }
 
 impl FlyoutLayout {
@@ -242,6 +261,11 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
         }
         // The height of a tile is its picture's own; what is not a picture shows its
         // icon in a tile of one shape.
+        // A column is a list of lines; what a search finds in this view is shown as a
+        // table, since it comes from many directories at once.
+        ViewMode::Columns => {
+            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true, wall: false }
+        }
         ViewMode::Mosaic => Tiling {
             min_column: MOSAIC_COLUMN_LEAST,
             height: MOSAIC_COLUMN_LEAST,
@@ -309,12 +333,16 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     };
 
     let kind = tiling(s, open);
+    // Columns show directories; what a search found is not one.
+    let in_panes = s.behavior.view == ViewMode::Columns && !open.searched();
     // Large tiles and a table need room whatever the folder holds.
     let min_w = match s.behavior.view {
         ViewMode::Icons if count <= WIDE_FROM => MIN_WIDTH,
         ViewMode::Icons | ViewMode::Large => WIDE_MIN_WIDTH,
         ViewMode::Details => DETAILS_WIDTH,
         ViewMode::Mosaic => MOSAIC_WIDTH,
+        ViewMode::Columns if in_panes => COLUMNS_WIDTH,
+        ViewMode::Columns => DETAILS_WIDTH,
     };
     let vertical = pl.vertical;
     let width = if vertical { min_w } else { tab.w.max(min_w) }.min(s.screen.w - 2.0 * SCREEN_MARGIN);
@@ -353,10 +381,33 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     });
     let content = wall.as_ref().map_or_else(|| grid_height(count, columns, kind.height), |wall| wall.height);
     // A table has the titles of its columns over it.
-    let body_top = PAD + HEADER + HEADER_GAP + if kind.lines && count > 0 { TITLES_H } else { 0.0 };
+    let body_top = PAD + HEADER + HEADER_GAP + if kind.lines && count > 0 && !in_panes { TITLES_H } else { 0.0 };
     let tail = if s.moving.is_some() { 10.0 + MOVE_BAR } else { 0.0 } + STATUS_GAP + STATUS_H + BOTTOM_PAD;
     let room = (s.screen.h - SCREEN_MARGIN - y - body_top - tail).max(TILE_H);
-    let viewport = if count == 0 { NOTE_H } else { content.min(kind.max_h).min(room) };
+    // Columns stand side by side, the last of them the directory the window is in. All
+    // are as tall as the longest needs, within what a window may take.
+    let depth = open.rel.len();
+    let shown = if in_panes { depth.saturating_sub(PANES_SHOWN - 1)..depth + 1 } else { 0..0 };
+    let rows = |level: usize| if level == depth { count } else { open.panes.get(level).map_or(0, |pane| pane.listing.entries().len()) };
+    let tallest = shown.clone().map(|level| grid_height(rows(level), 1, kind.height)).fold(0.0f32, f32::max);
+    let viewport = match (in_panes, count) {
+        (true, _) => tallest.max(PANE_MIN_H).min(kind.max_h).min(room),
+        (false, 0) => NOTE_H,
+        (false, _) => content.min(kind.max_h).min(room),
+    };
+    let pane_w = ((inner - PANE_GAP * (PANES_SHOWN as f32 - 1.0)) / PANES_SHOWN as f32).floor();
+    let panes: Vec<PaneLayout> = shown
+        .clone()
+        .enumerate()
+        .map(|(at, level)| {
+            let rect = Rect::new(PAD + at as f32 * (pane_w + PANE_GAP), body_top, pane_w, viewport);
+            let max = (grid_height(rows(level), 1, kind.height) - viewport).max(0.0);
+            PaneLayout { level, rect, scroll: ScrollInfo { max, page: viewport } }
+        })
+        .collect();
+    // The entries of the directory the window is in lie in the last column.
+    let here = panes.last().map(|pane| (pane.rect, pane.scroll));
+    let column_w = here.map_or(column_w, |(rect, _)| rect.w);
     let mut height = body_top + viewport + tail;
 
     let asking = open.ask.as_ref().map(|ask| dialog_size(measure, width, ask_text(open, ask, s.t())));
@@ -369,10 +420,11 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
         rect: Rect::new(x, y, width, height),
         columns,
         column_w,
-        grid: Rect::new(PAD, body_top, inner, viewport),
-        scroll: ScrollInfo { max: (content - viewport).max(0.0), page: viewport },
+        grid: here.map_or(Rect::new(PAD, body_top, inner, viewport), |(rect, _)| rect),
+        scroll: here.map_or(ScrollInfo { max: (content - viewport).max(0.0), page: viewport }, |(_, scroll)| scroll),
         pitch: kind.height + TILE_GAP,
         wall,
+        panes,
         dialog,
     })
 }
@@ -431,7 +483,11 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
         Some(wall) => mosaic(b, s, open, folder, &l, wall),
         None => grid(b, s, open, folder, &l),
     };
+    if !l.panes.is_empty() {
+        panes(&mut b, s, open, folder, &l);
+    }
     match (&open.search, &open.listing) {
+        _ if !l.panes.is_empty() => {}
         (Some(search), _) if open.searched() && search.found.is_none() => note(&mut b, &l, t.searching),
         (Some(_), _) if open.searched() && open.shown().is_empty() => note(&mut b, &l, t.found_none),
         (Some(_), _) if open.searched() => tiles(&mut b),
@@ -643,6 +699,161 @@ fn note(b: &mut Builder, l: &FlyoutLayout, text: &str) {
     let size = b.measure.measure(text, BODY, Some(rect.w - 16.0));
     let at = Rect::new(rect.x + 8.0, rect.y + ((rect.h - size.h) / 2.0).round(), rect.w - 16.0, size.h.ceil());
     b.deco(at, Paint::Text { text: text.to_owned(), style: BODY, color: fg2, align: HAlign::Center, wrap: true });
+}
+
+/// The entries in columns: the directories on the way down side by side, the one the
+/// window is in last. In the last column the entries are what they are in every view;
+/// in the others a click on a folder makes it the directory the window is in. Of every
+/// column only the lines that show are made.
+fn panes(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &FlyoutLayout) {
+    let (pal, t) = (b.pal, s.t());
+    let depth = open.rel.len();
+    let carried = s.moving.as_ref();
+    let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none() && s.takes_drops();
+    let kind = tiling(s, open);
+    for (at, pane) in l.panes.iter().enumerate() {
+        if at > 0 {
+            let rule = Rect::new(pane.rect.x - 2.0, pane.rect.y, 1.0, pane.rect.h);
+            b.deco(rule, Paint::Fill { color: pal.line, radius: 0.0 });
+        }
+        let here = pane.level == depth;
+        let above = open.panes.get(pane.level);
+        let (listing, scroll) = match above {
+            Some(above) if !here => (&above.listing, above.scroll),
+            _ => (&open.listing, open.scroll),
+        };
+        let scroll = scroll.clamp(0.0, pane.scroll.max);
+        let clip = b.clip(pane.rect);
+        let Some(dir) = s.dir_at(pane.level) else { continue };
+        if !here {
+            // The ground of the column answers the pointer: the wheel is turned over it.
+            b.hit(Target::Pane(pane.level), pane.rect, None);
+        }
+        let line = |index: usize| Rect::new(pane.rect.x, pane.rect.y + index as f32 * l.pitch - scroll, pane.rect.w, kind.height);
+        let entries = match listing {
+            Listing::Ready(entries) if !entries.is_empty() => entries,
+            Listing::Ready(_) | Listing::Failed(_) => {
+                let words = if let Listing::Failed(failure) = listing { failure.text(t) } else { t.folder_empty.to_owned() };
+                let at = Rect::new(pane.rect.x + 8.0, pane.rect.y + 10.0, pane.rect.w - 16.0, pane.rect.h - 20.0);
+                b.deco(at, Paint::Text { text: words, style: SMALL, color: pal.fg2, align: HAlign::Center, wrap: true });
+                continue;
+            }
+            Listing::Loading => {
+                // Lines that stand in for what is being read, as many as are expected.
+                let expected = if here { open.expected.max(1) } else { 6 };
+                for index in 0..expected.min((pane.rect.h / l.pitch).ceil() as usize) {
+                    let rect = line(index);
+                    let key = Target::Deco(31_000 + (pane.level as u16) * 64 + index as u16);
+                    b.begin_group(&key, rect, Some(clip)).enter = Some(Enter::Rise { delay_ms: 160 });
+                    let glyph = Rect::new(rect.x + 8.0, rect.y + (rect.h - kind.icon) / 2.0, kind.icon, kind.icon);
+                    b.part(&key, glyph, Paint::Fill { color: pal.well, radius: 6.0 }).pulse = true;
+                    let name = Rect::new(rect.x + 36.0, rect.y + (rect.h - 10.0) / 2.0, (rect.w - 72.0).clamp(24.0, 120.0), 10.0);
+                    b.part(&key, name, Paint::Fill { color: pal.well, radius: 5.0 }).pulse = true;
+                    b.end_group();
+                }
+                continue;
+            }
+        };
+
+        let first = (scroll / l.pitch).floor() as usize;
+        let last = (((scroll + pane.rect.h) / l.pitch).ceil() as usize).min(entries.len());
+        // The folder the way down goes through is marked in the column of its parent.
+        let through = open.rel.get(pane.level);
+        for (index, entry) in entries.iter().enumerate().take(last).skip(first) {
+            let rect = line(index);
+            let target = if here { Target::Item(entry.name.clone()) } else { Target::PaneItem(pane.level, entry.name.clone()) };
+            let group = b.begin_group(&target, rect, Some(clip));
+            group.enter = (here && scroll < 1.0).then(|| Enter::Rise { delay_ms: (index - first).min(10) as u16 * 14 });
+            group.fx = if here && open.dying.contains(&entry.name) {
+                Some(Fx::Die)
+            } else if here && open.rename.as_ref().is_some_and(|r| r.name == entry.name && r.error) {
+                Some(Fx::Shake)
+            } else if here && open.flash.as_deref() == Some(&entry.name) {
+                Some(Fx::Flash)
+            } else {
+                None
+            };
+
+            let path = dir.join(&entry.name);
+            let icon = s.icon_of(&dir, entry, folder.icon);
+            let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+            let enabled = carried.is_none() || (entry.is_dir() && !itself);
+            let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
+            let side = if entry.is_dir() && s.picture_of(&dir, entry).is_none() { kind.glyph } else { kind.icon };
+            let glyph = Rect::new(rect.x + 8.0 + ((kind.icon - side) / 2.0).round(), rect.y + ((rect.h - side) / 2.0).round(), side, side);
+            let picture = match (s.picture_of(&dir, entry), entry.is_dir()) {
+                (Some(worn), _) => Paint::FileIcon { path: worn, fallback: icon, color: pal.icon, thumb: true },
+                (None, true) => Paint::Icon { icon, color: pal.icon, stroke: 1.5 },
+                (None, false) => Paint::FileIcon {
+                    path: path.clone(),
+                    fallback: icon,
+                    color: pal.fg3,
+                    thumb: s.behavior.thumbnails && entry.is_picture(),
+                },
+            };
+            // A folder ends in an arrow: there is a column to its right, or would be.
+            let arrow = if entry.is_dir() { 18.0 } else { 0.0 };
+            let caption = Rect::new(rect.x + 36.0, rect.y, (rect.w - 36.0 - 6.0 - arrow).max(20.0), rect.h);
+
+            if here && let Some(rename) = open.rename.as_ref().filter(|r| r.name == entry.name) {
+                b.part(&target, rect, Paint::Fill { color: pal.well, radius: 6.0 });
+                b.part(&target, glyph, picture);
+                let border = if rename.error { pal.danger } else { pal.accent_fill };
+                b.set_edit(EditSlot {
+                    rect: Rect::new(caption.x - 6.0, rect.y + 2.0, rect.w - 36.0, rect.h - 4.0),
+                    text: rename.value.clone(),
+                    style: SMALL,
+                    centered: false,
+                    fg: pal.fg,
+                    bg: pal.field(),
+                    border,
+                    select: pal.accent_fill,
+                    on_select: pal.on_accent,
+                });
+                b.end_group();
+                continue;
+            }
+
+            if here && open.selected.contains(&entry.name) {
+                b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
+            }
+            // A folder takes in the files that are let go over it, in whichever column.
+            if entry.is_dir() && settled && !(here && open.dying.contains(&entry.name)) && s.takes(&path) {
+                b.drop_spot(&target, rect, Some(clip), DropInto::Dir(path));
+            }
+            if s.dropping_on(Surface::Flyout) == Some(&target) {
+                b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
+                b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius: pal.tile_radius, width: 1.5 });
+            }
+            if enabled {
+                let marked = if here { open.cursor == Some(index) } else { through == Some(&entry.name) };
+                b.button(&target, rect, pal.tile_radius, marked, Some(clip));
+                if here && let Some(hit) = b.last_hit() {
+                    hit.grab = settled && !open.dying.contains(&entry.name);
+                }
+                let lifts = !matches!(picture, Paint::FileIcon { thumb: true, .. });
+                b.part(&target, glyph, picture).hover = lifts.then(|| (target.clone(), HoverKind::Lift));
+            } else {
+                b.part(&target, glyph, picture).opacity = fade;
+            }
+            let name = entry.shown(s.behavior.extensions).to_owned();
+            b.part(&target, caption, Paint::Text { text: name, style: SMALL, color: pal.fg, align: HAlign::Start, wrap: false }).opacity =
+                fade;
+            if entry.is_dir() {
+                let chevron = Rect::new(rect.right() - 6.0 - 12.0, rect.y + ((rect.h - 12.0) / 2.0).round(), 12.0, 12.0);
+                b.part(&target, chevron, Paint::Icon { icon: Icon::Right, color: pal.fg2, stroke: 2.2 }).opacity = fade;
+            }
+            b.end_group();
+        }
+        if here {
+            scroll_bar(b, Surface::Flyout, pane.rect, scroll, pane.scroll);
+        } else if pane.scroll.max > 0.0 {
+            // How far a column above is turned is shown; it is turned by the wheel.
+            let thumb = (pane.rect.h * pane.rect.h / (pane.rect.h + pane.scroll.max)).clamp(28.0f32.min(pane.rect.h), pane.rect.h);
+            let top = pane.rect.y + (pane.rect.h - thumb) * (scroll / pane.scroll.max).clamp(0.0, 1.0);
+            b.deco(Rect::new(pane.rect.right() + 6.0, top, 4.0, thumb), Paint::Fill { color: pal.active, radius: 2.0 });
+        }
+    }
 }
 
 /// The entries as a wall of pictures. Only the tiles that show are made, however many
@@ -1110,6 +1321,8 @@ mod tests {
             selected: Vec::new(),
             anchor: None,
             sizing: Default::default(),
+            panes: Vec::new(),
+            over_pane: None,
             flash: None,
             search: None,
             expected: 0,
@@ -1366,6 +1579,8 @@ mod search_tests {
             selected: Vec::new(),
             anchor: None,
             sizing: Default::default(),
+            panes: Vec::new(),
+            over_pane: None,
             search: Some(Search { query: query.into(), typing: false, found, keep: 0 }),
             expected: 0,
             cursor: None,
