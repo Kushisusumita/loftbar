@@ -164,6 +164,8 @@ pub enum SwitchKey {
     Tooltips,
     Shorten,
     Thumbnails,
+    Hidden,
+    Extensions,
     Autostart,
     CheckUpdates,
     AutoUpdate,

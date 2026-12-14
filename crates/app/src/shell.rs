@@ -601,12 +601,16 @@ impl Shell {
         match effect {
             Effect::ListDir(dir) => {
                 let (by, descending) = (self.state.behavior.sort, self.state.behavior.sort_desc);
-                self.worker.send(Job::List { dir, by, descending });
+                let hidden = self.state.behavior.show_hidden;
+                self.worker.send(Job::List { dir, by, descending, hidden });
             }
             Effect::ReadSizes { dir, wanted } => self.worker.send(Job::Sizes { dir, wanted }),
-            Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query }),
+            Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query, hidden: self.state.behavior.show_hidden }),
             Effect::StopSearch => self.worker.send(Job::StopSearch),
-            Effect::CountDir { tab, dir, id, again } => self.worker.send(Job::Count { tab, dir, known: id, again }),
+            Effect::CountDir { tab, dir, id, again } => {
+                let hidden = self.state.behavior.show_hidden;
+                self.worker.send(Job::Count { tab, dir, known: id, again, hidden });
+            }
             Effect::FetchFont(asked) => self.worker.send(Job::FetchFont(asked)),
             Effect::Fs(request) => self.worker.send(Job::Fs(request)),
             Effect::Open(path) => {

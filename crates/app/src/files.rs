@@ -66,12 +66,14 @@ struct Seen {
     real_dir: bool,
 }
 
-/// What the entry is shown and ordered by. `None` for one that is hidden, belongs to
-/// the system, or has a name that cannot be written out.
-fn see(item: &fs::DirEntry) -> Option<Seen> {
+/// What the entry is shown and ordered by. `None` for one that belongs to the system,
+/// one that is hidden unless `hidden` ones are asked for, and one whose name cannot be
+/// written out. What Windows keeps for itself stays out of sight either way, as it does
+/// in File Explorer when hidden items are shown.
+fn see(item: &fs::DirEntry, hidden: bool) -> Option<Seen> {
     let meta = item.metadata().ok()?;
     let attributes = meta.file_attributes();
-    if attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+    if attributes & FILE_ATTRIBUTE_SYSTEM != 0 || (attributes & FILE_ATTRIBUTE_HIDDEN != 0 && !hidden) {
         return None;
     }
     let name = item.file_name().into_string().ok()?;
@@ -91,11 +93,12 @@ fn see(item: &fs::DirEntry) -> Option<Seen> {
     Some(Seen { entry, real_dir: meta.is_dir() && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 })
 }
 
-/// Every visible entry of `dir`, in no order, up to the scan limit.
-fn scan(dir: &Path) -> io::Result<Vec<Entry>> {
+/// Every visible entry of `dir`, in no order, up to the scan limit; with `hidden`, the
+/// hidden ones too.
+fn scan(dir: &Path, hidden: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(dir)? {
-        if let Some(seen) = see(&item?) {
+        if let Some(seen) = see(&item?, hidden) {
             entries.push(seen.entry);
             if entries.len() == SCAN_LIMIT {
                 break;
@@ -237,8 +240,8 @@ pub fn picture_sizes(dir: &Path, wanted: Vec<(String, u32)>) -> Vec<(String, (u3
 
 /// What a folder window shows: the first `limit` visible entries in the order asked
 /// for, folders first, and how many visible entries there are in all.
-pub fn list(dir: &Path, limit: usize, by: SortBy, descending: bool) -> io::Result<(Vec<Entry>, usize)> {
-    let mut entries = scan(dir)?;
+pub fn list(dir: &Path, limit: usize, by: SortBy, descending: bool, hidden: bool) -> io::Result<(Vec<Entry>, usize)> {
+    let mut entries = scan(dir, hidden)?;
     name_kinds(&mut entries);
     if by.reads_files() {
         entries.iter_mut().for_each(|entry| entry.pixels = picture_size(&dir.join(&entry.name), entry).unwrap_or_default());
@@ -254,7 +257,7 @@ pub fn list(dir: &Path, limit: usize, by: SortBy, descending: bool) -> io::Resul
 /// directories are found but not walked into, so a search neither runs in circles nor
 /// leaves the folder; nothing is opened, only names are read. Directories that cannot
 /// be read are passed over. `None` when `stop` said to give the search up.
-pub fn search(dir: &Path, query: &str, stop: &dyn Fn() -> bool) -> Option<Vec<Entry>> {
+pub fn search(dir: &Path, query: &str, hidden: bool, stop: &dyn Fn() -> bool) -> Option<Vec<Entry>> {
     let query = query.to_lowercase();
     let words: Vec<&str> = query.split_whitespace().collect();
     let mut found = Vec::new();
@@ -271,7 +274,7 @@ pub fn search(dir: &Path, query: &str, stop: &dyn Fn() -> bool) -> Option<Vec<En
                 return None;
             }
             let Ok(items) = fs::read_dir(dir.join(&below)) else { continue };
-            for Seen { mut entry, real_dir } in items.flatten().filter_map(|item| see(&item)) {
+            for Seen { mut entry, real_dir } in items.flatten().filter_map(|item| see(&item, hidden)) {
                 looked_at += 1;
                 let path = if below.is_empty() { entry.name.clone() } else { format!("{below}\\{}", entry.name) };
                 if real_dir {
@@ -303,8 +306,8 @@ pub fn search(dir: &Path, query: &str, stop: &dyn Fn() -> bool) -> Option<Vec<En
 /// missing from a drive that is there has been deleted or moved away; one on a drive
 /// that is not connected may be back with the drive. A directory that is there but
 /// cannot be read counts as empty.
-pub fn look(dir: &Path) -> Found {
-    match scan(dir) {
+pub fn look(dir: &Path, hidden: bool) -> Found {
+    match scan(dir, hidden) {
         Ok(entries) => Found::Holds(entries.len()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let drive = dir.ancestors().last().is_some_and(|root| root != dir && root.is_dir());
@@ -704,7 +707,7 @@ mod tests {
     use super::*;
 
     fn names(dir: &Path) -> Vec<String> {
-        list(dir, LIST_LIMIT, SortBy::Name, false).expect("listable").0.into_iter().map(|e| e.name).collect()
+        list(dir, LIST_LIMIT, SortBy::Name, false, false).expect("listable").0.into_iter().map(|e| e.name).collect()
     }
 
     #[test]
@@ -713,11 +716,11 @@ mod tests {
         tmp.file("b.txt", "");
         tmp.file("A.txt", "");
         tmp.dir("zeta");
-        let (entries, total) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false).expect("listable");
+        let (entries, total) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, false).expect("listable");
         assert_eq!(total, 3);
         assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["zeta", "A.txt", "b.txt"]);
         assert!(entries[0].is_dir() && !entries[1].is_dir());
-        assert_eq!(look(tmp.path()), Found::Holds(3));
+        assert_eq!(look(tmp.path(), false), Found::Holds(3));
     }
 
     #[test]
@@ -727,7 +730,7 @@ mod tests {
             tmp.file(&format!("file {n}.txt"), "");
         }
         tmp.dir("zz last by name, first by kind");
-        let (entries, total) = list(tmp.path(), 3, SortBy::Name, false).expect("listable");
+        let (entries, total) = list(tmp.path(), 3, SortBy::Name, false, false).expect("listable");
         assert_eq!(total, 8);
         let shown: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(shown, ["zz last by name, first by kind", "file 0.txt", "file 1.txt"], "the first of the whole folder, not of a part");
@@ -739,7 +742,7 @@ mod tests {
         tmp.file("small.txt", "1");
         tmp.file("large.txt", "four");
         tmp.dir("folder");
-        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Size, true).expect("listable");
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Size, true, false).expect("listable");
         assert!(entries.iter().all(|entry| !entry.type_name.is_empty()), "every entry is told its kind");
         let shown: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.size)).collect();
         assert_eq!(shown, [("folder", 0), ("large.txt", 4), ("small.txt", 1)]);
@@ -748,12 +751,12 @@ mod tests {
             assert!(entry.modified.abs_diff(now) < 3600 && entry.created.abs_diff(now) < 3600, "{entry:?} was made just now");
         }
         // The largest are kept when the folder is cut short, not the first by name.
-        let (cut, total) = list(tmp.path(), 2, SortBy::Size, true).expect("listable");
+        let (cut, total) = list(tmp.path(), 2, SortBy::Size, true, false).expect("listable");
         assert_eq!((cut.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), total), (vec!["folder", "large.txt"], 3));
     }
 
     fn found(dir: &Path, query: &str) -> Vec<String> {
-        let mut names: Vec<_> = search(dir, query, &|| false).expect("not stopped").into_iter().map(|e| e.name).collect();
+        let mut names: Vec<_> = search(dir, query, false, &|| false).expect("not stopped").into_iter().map(|e| e.name).collect();
         names.sort();
         names
     }
@@ -770,7 +773,7 @@ mod tests {
         assert_eq!(found(tmp.path(), "2024"), ["Архив\\2024"]);
         assert!(found(tmp.path(), "нет такого").is_empty() && found(tmp.path(), "   ").is_empty());
 
-        let entries = search(tmp.path(), "отчёты", &|| false).expect("not stopped");
+        let entries = search(tmp.path(), "отчёты", false, &|| false).expect("not stopped");
         assert!(entries.len() == 1 && entries[0].is_dir());
     }
 
@@ -794,8 +797,8 @@ mod tests {
     fn a_search_gives_up_when_told_to_and_passes_over_what_it_cannot_read() {
         let tmp = TempDir::new("search-stop");
         tmp.file("a/b/c.txt", "");
-        assert_eq!(search(tmp.path(), "c", &|| true), None);
-        assert_eq!(search(&tmp.path().join("no such folder"), "c", &|| false), Some(Vec::new()));
+        assert_eq!(search(tmp.path(), "c", false, &|| true), None);
+        assert_eq!(search(&tmp.path().join("no such folder"), "c", false, &|| false), Some(Vec::new()));
     }
 
     #[test]
@@ -999,10 +1002,14 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error_with_a_readable_reason() {
         let tmp = TempDir::new("missing");
-        let error = list(&tmp.path().join("nope"), LIST_LIMIT, SortBy::Name, false).expect_err("no such directory");
+        let error = list(&tmp.path().join("nope"), LIST_LIMIT, SortBy::Name, false, false).expect_err("no such directory");
         assert_eq!(explain(&error), Failure::NotFound);
-        assert_eq!(look(&tmp.path().join("nope")), Found::Gone, "not there, which is not the same as empty");
-        assert_eq!(look(Path::new("Q:\\no such drive 7c1f\\folder")), Found::Unreachable, "nothing can be said about a drive that is away");
+        assert_eq!(look(&tmp.path().join("nope"), false), Found::Gone, "not there, which is not the same as empty");
+        assert_eq!(
+            look(Path::new("Q:\\no such drive 7c1f\\folder"), false),
+            Found::Unreachable,
+            "nothing can be said about a drive that is away"
+        );
     }
 
     #[test]
@@ -1204,11 +1211,34 @@ mod tests {
         fs::write(tmp.path().join("small.png"), png_head(16, 16)).expect("written");
         fs::write(tmp.path().join("large.png"), png_head(800, 600)).expect("written");
         fs::write(tmp.path().join("notes.txt"), "words").expect("written");
-        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Dimensions, true).expect("listable");
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Dimensions, true, false).expect("listable");
         let seen: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.pixels)).collect();
         assert_eq!(seen, [("large.png", (800, 600)), ("small.png", (16, 16)), ("notes.txt", (0, 0))]);
-        let (plain, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false).expect("listable");
+        let (plain, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, false).expect("listable");
         assert!(plain.iter().all(|e| e.pixels == (0, 0)), "no file is opened unless the order asks for it");
+    }
+
+    #[test]
+    fn hidden_entries_are_listed_counted_and_found_only_when_asked_for_and_what_is_the_systems_never() {
+        let tmp = TempDir::new("hidden-entries");
+        tmp.file("plain.txt", "");
+        let mark = |name: &str, flag: &str| {
+            let path = tmp.file(name, "");
+            assert!(std::process::Command::new("attrib").arg(flag).arg(&path).status().expect("attrib runs").success());
+        };
+        mark("hidden.txt", "+h");
+        mark("system.txt", "+s");
+        let named = |hidden: bool| -> Vec<String> {
+            let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, hidden).expect("listable");
+            entries.into_iter().map(|entry| entry.name).collect()
+        };
+        assert_eq!(named(false), ["plain.txt"]);
+        assert_eq!(named(true), ["hidden.txt", "plain.txt"], "what Windows keeps for itself stays out of sight");
+        assert_eq!((look(tmp.path(), false), look(tmp.path(), true)), (Found::Holds(1), Found::Holds(2)));
+        let found = |hidden: bool| search(tmp.path(), "txt", hidden, &|| false).expect("not stopped").len();
+        assert_eq!((found(false), found(true)), (1, 2));
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, true).expect("listable");
+        assert!(entries[0].is_hidden() && !entries[1].is_hidden(), "and the listing says which they are");
     }
 
     #[test]

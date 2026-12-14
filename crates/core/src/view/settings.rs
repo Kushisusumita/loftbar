@@ -280,6 +280,8 @@ fn behavior_rows(s: &AppState) -> Vec<Row> {
         switch(t.new_folder_button, "", SwitchKey::NewFolderButton, b.new_folder_button).icon(Icon::NewDir),
         heading(t.section_files),
         switch(t.thumbnails, t.thumbnails_hint, SwitchKey::Thumbnails, b.thumbnails).icon(Icon::Img),
+        switch(t.show_hidden, t.show_hidden_hint, SwitchKey::Hidden, b.show_hidden).icon(Icon::Eye),
+        switch(t.show_extensions, "", SwitchKey::Extensions, b.extensions).icon(Icon::Text),
         switch(t.confirm_delete, "", SwitchKey::ConfirmDelete, b.confirm_delete).icon(Icon::Shield),
     ]
 }
