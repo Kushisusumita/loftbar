@@ -179,6 +179,7 @@ pub const JA: Strings = Strings {
     view_icons: "アイコン",
     view_large: "大アイコン",
     view_details: "詳細",
+    view_mosaic: "モザイク",
     view_button: "表示ボタン",
     sort_by: "並べ替え",
     sort_name: "名前",

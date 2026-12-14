@@ -22,6 +22,7 @@ pub mod target;
 pub mod theme;
 pub mod update;
 pub mod view;
+pub mod wall;
 
 /// The version of the application, as releases are numbered.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

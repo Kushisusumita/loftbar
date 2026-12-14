@@ -179,6 +179,7 @@ pub const DE: Strings = Strings {
     view_icons: "Symbole",
     view_large: "Große Symbole",
     view_details: "Details",
+    view_mosaic: "Mosaik",
     view_button: "Schaltfläche „Ansicht“",
     sort_by: "Sortieren nach",
     sort_name: "Name",

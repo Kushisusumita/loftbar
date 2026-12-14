@@ -137,7 +137,22 @@ pub struct OpenFolder {
     pub selected: Vec<String>,
     /// Where a run of picked entries began: Shift picks from there to the entry clicked.
     pub(crate) anchor: Option<usize>,
+    /// How far the reading of picture sizes has got, for the wall of pictures.
+    pub(crate) sizing: Sizing,
     pub generation: u32,
+}
+
+/// How far the reading of the sizes of pictures has got in what a folder window shows.
+/// The sizes are read away from the interface, a batch at a time, from the top down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Sizing {
+    /// A batch has been asked for and not answered yet.
+    pub asked: bool,
+    /// What `upto` was counted in: what a search found or the directory itself, and
+    /// how many entries of it. Anything else on show is counted afresh.
+    pub of: (bool, usize),
+    /// Every entry before this one has its size, or has none to read.
+    pub upto: usize,
 }
 
 /// A search of the open directory and everything below it.
@@ -157,6 +172,17 @@ impl OpenFolder {
     /// A search with something to look for is on.
     pub fn searched(&self) -> bool {
         self.search.as_ref().is_some_and(|search| !search.query.trim().is_empty())
+    }
+
+    /// The entries on show, to be changed in place.
+    pub(crate) fn shown_mut(&mut self) -> &mut [Entry] {
+        match &mut self.search {
+            Some(search) if !search.query.trim().is_empty() => search.found.as_deref_mut().unwrap_or_default(),
+            _ => match &mut self.listing {
+                Listing::Ready(entries) => entries,
+                _ => &mut [],
+            },
+        }
     }
 
     /// The entries on show: what a search found, or what the directory holds.
@@ -815,6 +841,18 @@ pub enum Msg {
         result: Result<Vec<Entry>, Failure>,
         total: usize,
     },
+    /// The wheel was turned over a window with Ctrl held: what the window shows is to
+    /// come `closer`, or to be set further off.
+    Zoom {
+        surface: Surface,
+        closer: bool,
+    },
+    /// The width and height of pictures below `dir` were read: every one that was asked
+    /// about is answered, by its name there.
+    Sized {
+        dir: PathBuf,
+        sizes: Vec<(String, (u32, u32))>,
+    },
     /// What a look at a folder's directory found, and what the directory is known by
     /// on its drive. `again` marks the second look at one found gone.
     Counted {
@@ -935,6 +973,12 @@ pub enum FsOutcome {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     ListDir(PathBuf),
+    /// Read the width and height of these pictures below `dir` from the heads of their
+    /// files: each named as it lies there, with the attributes Windows keeps for it.
+    ReadSizes {
+        dir: PathBuf,
+        wanted: Vec<(String, u32)>,
+    },
     /// Carry these files and folders out under the pointer, the way File Explorer does:
     /// whatever they are let go over decides what becomes of them.
     DragOut(Vec<PathBuf>),

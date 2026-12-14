@@ -78,6 +78,8 @@ pub type BarHeight = Ranged<40, 72>;
 pub type RevealDelay = Ranged<0, 200>;
 /// Characters of a folder's name shown on the panel before it is cut short.
 pub type NameLimit = Ranged<6, 60>;
+/// How many columns the wall of pictures has: the fewer, the larger its tiles.
+pub type MosaicColumns = Ranged<2, 8>;
 /// How large the interface is written, in per cent of its usual size. The rows and
 /// tiles keep their height, so the range is what they have room for.
 pub type FontSize = Ranged<80, 130>;
@@ -173,10 +175,13 @@ pub enum ViewMode {
     Large,
     /// One entry to a line, with when it was changed, its kind and its size.
     Details,
+    /// Pictures laid as a wall: columns of one width, every picture as tall as its own
+    /// proportions make it, each put where the wall is lowest.
+    Mosaic,
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 3] = [ViewMode::Icons, ViewMode::Large, ViewMode::Details];
+    pub const ALL: [ViewMode; 4] = [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::Mosaic];
 }
 
 /// What the entries of a folder window are ordered by. Folders always come first.
@@ -410,6 +415,8 @@ pub struct Behavior {
     pub name_limit: NameLimit,
     /// Pictures and videos show a small picture of themselves instead of an icon.
     pub thumbnails: bool,
+    /// How many columns the wall of pictures is laid in. Ctrl with the wheel changes it.
+    pub mosaic_columns: MosaicColumns,
     pub sort: SortBy,
     /// Largest, newest or last in the alphabet first.
     pub sort_desc: bool,
@@ -453,6 +460,7 @@ impl Default for Behavior {
             shorten: true,
             name_limit: NameLimit::new(24),
             thumbnails: true,
+            mosaic_columns: MosaicColumns::new(5),
             sort: SortBy::default(),
             sort_desc: false,
         }

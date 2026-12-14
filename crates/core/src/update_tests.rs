@@ -7,7 +7,7 @@ use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind};
 use crate::scene::testing::MonoMeasure;
-use crate::scene::{DropInto, Paint};
+use crate::scene::{DropInto, HoverKind, Paint};
 use crate::theme::SystemLook;
 
 /// Drives the reducer and remembers every effect it asked for.
@@ -3264,4 +3264,338 @@ fn the_starter_folders_are_called_by_their_names_in_the_language_in_use() {
     app.pick("Deutsch");
     assert_eq!(titles(&app), ["Musik", "Downloads", "Мои игры"], "a name the user gave is nobody's to change");
     assert!(app.saved());
+}
+
+// ── The wall of pictures ────────────────────────────────────────────────────────
+
+fn pictures(count: usize) -> Vec<Entry> {
+    (0..count).map(|n| file(&format!("p{n:05}.png"))).collect()
+}
+
+impl App {
+    /// A panel whose folder windows show their entries as a wall of pictures.
+    fn mosaic() -> Self {
+        let mut app = Self::new();
+        app.s.behavior.view = ViewMode::Mosaic;
+        app
+    }
+
+    /// Opens a folder and delivers its listing; returns what the listing asked for.
+    fn open_wall(&mut self, entries: Vec<Entry>) -> Vec<Effect> {
+        self.click(Target::Tab(WORK));
+        let total = entries.len();
+        self.send(Msg::Listed { dir: "C:\\Работа".into(), result: Ok(entries), total })
+    }
+
+    /// Answers the request for sizes that was made last, as the worker would: every
+    /// picture asked about gets the size `of` gives for its name.
+    fn answer_sizes(&mut self, of: impl Fn(&str) -> (u32, u32)) -> Vec<Effect> {
+        let asked = self.effects.iter().rev().find_map(|effect| match effect {
+            Effect::ReadSizes { dir, wanted } => Some((dir.clone(), wanted.clone())),
+            _ => None,
+        });
+        let (dir, wanted) = asked.expect("sizes were asked for");
+        let sizes = wanted.into_iter().map(|(name, _)| (of(&name), name)).map(|(size, name)| (name, size)).collect();
+        self.send(Msg::Sized { dir, sizes })
+    }
+
+    /// Answers every request for sizes until no more is made.
+    fn size_all(&mut self, of: impl Fn(&str) -> (u32, u32)) {
+        let mut answered = self.answer_sizes(&of);
+        while asked_for(&answered).is_some() {
+            answered = self.answer_sizes(&of);
+        }
+    }
+
+    fn wall_scene(&self) -> crate::scene::Scene {
+        view::flyout::build(&self.s, &MonoMeasure).expect("a folder window").scene
+    }
+
+    fn tiles_shown(&self) -> Vec<String> {
+        let name = |target: &Target| match target {
+            Target::Item(name) => Some(name.clone()),
+            _ => None,
+        };
+        self.wall_scene().hits.iter().filter_map(|hit| name(&hit.target)).collect()
+    }
+}
+
+/// The names a request for sizes asks about, if `effects` hold one.
+fn asked_for(effects: &[Effect]) -> Option<Vec<String>> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::ReadSizes { wanted, .. } => Some(wanted.iter().map(|(name, _)| name.clone()).collect()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_wall_of_pictures_asks_for_their_sizes_a_batch_at_a_time_from_the_top() {
+    let mut app = App::mosaic();
+    let mut entries = pictures(600);
+    entries.extend([dir("Архив"), file("notes.txt"), file("clip.mp4")]);
+    let asked = asked_for(&app.open_wall(entries)).expect("the listing asks at once");
+    assert_eq!(asked.len(), SIZES_AT_ONCE, "no more in one go: whatever else waits for the disk gets its turn");
+    assert_eq!((asked[0].as_str(), asked[511].as_str()), ("p00000.png", "p00511.png"), "from the top, in order");
+
+    assert!(asked_for(&app.send(Msg::PointerLeft)).is_none(), "nothing more is asked while the answer is on its way");
+    let more = asked_for(&app.answer_sizes(|_| (300, 400))).expect("the answer brings the next batch");
+    assert_eq!((more.len(), more[0].as_str()), (88, "p00512.png"), "only pictures tell a size: no folder, no text, no video");
+
+    assert!(asked_for(&app.answer_sizes(|_| (300, 400))).is_none(), "with every size in, nothing is asked");
+    assert!(asked_for(&app.send(Msg::PointerLeft)).is_none());
+    assert!(app.open().shown().iter().filter(|entry| entry.tells_its_size()).all(|entry| entry.pixels == (300, 400)));
+}
+
+#[test]
+fn nothing_is_read_for_a_folder_that_is_not_shown_as_a_wall() {
+    let mut app = App::new();
+    assert!(asked_for(&app.open_wall(pictures(20))).is_none());
+    assert!(app.open().shown().iter().all(|entry| entry.wall == 0), "nor is a shape worked out");
+}
+
+#[test]
+fn a_wall_stands_behind_blocks_until_the_pictures_at_its_top_have_told_their_sizes() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(30));
+    let scene = app.wall_scene();
+    assert!(app.tiles_shown().is_empty(), "laid before the sizes, it would shift as they came");
+    assert!(scene.nodes.iter().any(|node| node.pulse), "blocks in the shapes of pictures hold the room");
+
+    app.answer_sizes(|_| (300, 400));
+    let scene = app.wall_scene();
+    assert!(!app.tiles_shown().is_empty(), "now the wall is there");
+    assert!(!scene.nodes.iter().any(|node| node.pulse));
+    let picture = scene.nodes.iter().find(|node| matches!(node.paint, Paint::Picture { .. })).expect("a picture fills its tile");
+    assert!((picture.rect.h / picture.rect.w - 400.0 / 300.0).abs() < 0.02, "in the picture's own proportions: {:?}", picture.rect);
+}
+
+#[test]
+fn a_picture_longer_one_way_than_a_tile_may_be_shows_its_middle() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(3));
+    app.answer_sizes(|name| match name {
+        "p00000.png" => (100, 5000),
+        "p00001.png" => (5000, 100),
+        _ => (1, 1),
+    });
+    let shapes: Vec<u16> = app.open().shown().iter().map(|entry| entry.wall).collect();
+    assert_eq!(shapes, [2400, 450, 1000], "a strip is held to what a tile may be; a picture that told no size is a square");
+}
+
+#[test]
+fn only_the_tiles_that_show_are_made_however_many_pictures_the_folder_holds() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(5000));
+    app.size_all(|name| if name.as_bytes()[5] % 2 == 0 { (300, 400) } else { (400, 300) });
+    let at_top = app.tiles_shown();
+    assert!((10..60).contains(&at_top.len()), "{} tiles for 5000 pictures", at_top.len());
+    assert!(app.wall_scene().nodes.len() < 600);
+
+    app.s.open.as_mut().expect("open").scroll = 40_000.0;
+    let deep = app.tiles_shown();
+    assert!((10..60).contains(&deep.len()), "{} tiles deep in the wall", deep.len());
+    assert!(deep.iter().all(|name| !at_top.contains(name)), "and they are other pictures");
+}
+
+#[test]
+fn what_is_at_the_top_of_the_window_stays_there_when_sizes_come_in_for_pictures_above_it() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(1200));
+    app.answer_sizes(|_| (300, 300));
+    // The user has run ahead of the reading: picture 900 has told no size yet.
+    let held = Target::Item("p00900.png".into());
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("a layout");
+    app.s.open.as_mut().expect("open").scroll = l.wall.as_ref().expect("a wall").placed[900].top - 20.0;
+    let before = app.wall_scene().hit_rect(&held);
+
+    // The pictures between come in, every one twice as tall as the square it held.
+    app.answer_sizes(|_| (300, 600));
+    let after = app.wall_scene().hit_rect(&held);
+    assert_eq!((after.x, after.y), (before.x, before.y), "the wall grew above it, and the window went along");
+    assert!(after.h > before.h, "the picture itself took its shape");
+}
+
+#[test]
+fn a_folder_read_again_keeps_the_sizes_of_the_pictures_that_did_not_change() {
+    let mut app = App::mosaic();
+    let aged = |modified: u64| -> Vec<Entry> { pictures(40).into_iter().map(|entry| Entry { size: 10, modified, ..entry }).collect() };
+    app.open_wall(aged(100));
+    app.size_all(|_| (300, 400));
+
+    // The disk changed and the directory was read again: the worker knows no sizes.
+    let again = app.send(Msg::Listed { dir: "C:\\Работа".into(), result: Ok(aged(100)), total: 40 });
+    assert!(asked_for(&again).is_none(), "nothing is read twice");
+    assert!(!app.tiles_shown().is_empty(), "and the wall never left for its blocks");
+    assert!(app.open().shown().iter().all(|entry| entry.pixels == (300, 400)));
+
+    let mut changed = aged(100);
+    changed[7].modified = 200;
+    let again = app.send(Msg::Listed { dir: "C:\\Работа".into(), result: Ok(changed), total: 40 });
+    assert_eq!(asked_for(&again), Some(vec!["p00007.png".to_owned()]), "a picture that was written anew is read anew");
+}
+
+#[test]
+fn sizes_that_come_back_for_entries_put_in_another_order_are_found_by_name() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(5));
+    let sizes = (0..5).rev().map(|n| (format!("p{n:05}.png"), (100 + n, 100))).collect();
+    app.send(Msg::Sized { dir: "C:\\Работа".into(), sizes });
+    let read: Vec<u32> = app.open().shown().iter().map(|entry| entry.pixels.0).collect();
+    assert_eq!(read, [100, 101, 102, 103, 104]);
+}
+
+#[test]
+fn sizes_for_a_directory_the_window_has_left_are_dropped() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(5));
+    app.send(Msg::Sized { dir: "C:\\Игры".into(), sizes: vec![("p00000.png".into(), (9, 9))] });
+    assert_eq!(app.open().shown()[0].pixels, (0, 0));
+}
+
+#[test]
+fn turning_a_folder_on_show_into_a_wall_reads_sizes_and_not_the_directory() {
+    let mut app = App::new();
+    app.open_wall(pictures(12));
+    app.click(Target::ViewButton);
+    let effects = app.pick("Мозаика");
+    assert!(asked_for(&effects).is_some_and(|asked| asked.len() == 12));
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::ListDir(_))), "what is on show is what is laid");
+    assert_eq!(app.s.config().behavior.view, ViewMode::Mosaic);
+    assert!(app.open().shown().iter().all(|entry| entry.wall == 1000), "a square each until its size is read");
+}
+
+#[test]
+fn in_a_wall_up_and_down_keep_to_the_column() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(7));
+    // Five columns. The second picture is the shortest of the first row, so the sixth
+    // goes under it; the fifth is the next shortest and takes the seventh.
+    app.answer_sizes(|name| match name {
+        "p00001.png" => (400, 200),
+        "p00004.png" => (400, 300),
+        _ => (300, 400),
+    });
+    assert_eq!(view::flyout::layout(&app.s, &MonoMeasure).expect("a layout").columns, 5);
+    app.key(Key::Down);
+    assert_eq!(app.cursor_name().as_deref(), Some("p00000.png"), "the first press lands on the first picture in view");
+    app.key(Key::Right);
+    app.key(Key::Down);
+    assert_eq!(app.cursor_name().as_deref(), Some("p00005.png"), "the one under it, not the one five further on");
+    app.key(Key::Right);
+    assert_eq!(app.cursor_name().as_deref(), Some("p00006.png"));
+    app.key(Key::Up);
+    assert_eq!(app.cursor_name().as_deref(), Some("p00004.png"));
+    app.key(Key::End);
+    app.key(Key::Home);
+    assert_eq!(app.cursor_name().as_deref(), Some("p00000.png"));
+}
+
+#[test]
+fn what_is_not_a_picture_keeps_its_place_in_the_wall_with_its_icon_and_name() {
+    let mut app = App::mosaic();
+    app.open_wall(vec![dir("Архив"), file("Отчёт.docx"), file("p.png")]);
+    app.answer_sizes(|_| (300, 400));
+    let scene = app.wall_scene();
+    assert!(scene.has_text("Архив") && scene.has_text("Отчёт.docx"));
+    assert_eq!(
+        scene.nodes.iter().filter(|node| matches!(node.paint, Paint::Picture { .. })).count(),
+        1,
+        "the picture alone fills its tile"
+    );
+    assert!(scene.drops.iter().any(|spot| spot.target == Target::Item("Архив".into())), "a folder takes files in here too");
+    assert!(scene.hits.iter().filter(|hit| matches!(hit.target, Target::Item(_))).all(|hit| hit.grab), "and every tile can be picked up");
+}
+
+#[test]
+fn a_wall_of_twenty_thousand_tiles_is_laid_in_no_time_to_speak_of() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(20_000));
+    app.size_all(|name| (300, 200 + u32::from(name.as_bytes()[5]) * 3));
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        assert!(view::flyout::build(&app.s, &MonoMeasure).is_some());
+    }
+    // An unoptimised build lays it in a couple of milliseconds. The bound leaves room
+    // for a slow machine with other tests running beside this one: what it is there to
+    // catch is a wall that costs more the longer it is, which would take seconds.
+    let each = started.elapsed() / 20;
+    assert!(each < std::time::Duration::from_millis(100), "one frame of the wall took {each:?}");
+}
+
+#[test]
+fn ctrl_with_the_wheel_brings_the_pictures_of_a_wall_closer_or_sets_them_further_off() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(60));
+    app.size_all(|_| (300, 400));
+    let columns = |app: &App| view::flyout::layout(&app.s, &MonoMeasure).expect("a layout").columns;
+    let width = |app: &App| app.wall_scene().hit_rect(&Target::Item("p00000.png".into())).w;
+    let (five, usual) = (columns(&app), width(&app));
+    assert_eq!(five, 5);
+
+    app.send(Msg::Zoom { surface: Surface::Flyout, closer: true });
+    assert_eq!(columns(&app), 4, "a column fewer");
+    assert!(width(&app) > usual + 20.0, "and so every picture is larger");
+    assert!(app.saved(), "the choice is kept");
+
+    for _ in 0..10 {
+        app.send(Msg::Zoom { surface: Surface::Flyout, closer: true });
+    }
+    assert_eq!(columns(&app), 2, "no closer than two columns");
+    for _ in 0..10 {
+        app.send(Msg::Zoom { surface: Surface::Flyout, closer: false });
+    }
+    assert_eq!(columns(&app), 8, "no further off than eight");
+    assert_eq!(app.s.config().behavior.mosaic_columns.get(), 8);
+}
+
+#[test]
+fn what_is_at_the_top_of_a_wall_stays_in_view_when_its_pictures_change_size() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(400));
+    app.size_all(|_| (300, 400));
+    let held = Target::Item("p00200.png".into());
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("a layout");
+    app.s.open.as_mut().expect("open").scroll = l.wall.as_ref().expect("a wall").placed[200].top - 12.0;
+    let before = app.wall_scene().hit_rect(&held);
+
+    app.send(Msg::Zoom { surface: Surface::Flyout, closer: true });
+    let after = app.wall_scene().hit_rect(&held);
+    assert_eq!(after.y, before.y, "the picture looked at did not run away");
+}
+
+#[test]
+fn the_wheel_with_ctrl_changes_nothing_where_there_is_no_wall() {
+    let mut app = App::new();
+    app.open_wall(pictures(60));
+    app.send(Msg::Zoom { surface: Surface::Flyout, closer: true });
+    assert_eq!(app.s.behavior.mosaic_columns.get(), 5);
+    assert!(!app.saved());
+    let mut app = App::mosaic();
+    app.open_wall(pictures(60));
+    app.send(Msg::Zoom { surface: Surface::Panel, closer: true });
+    assert_eq!(app.s.behavior.mosaic_columns.get(), 5, "nor over the panel");
+}
+
+#[test]
+fn a_wall_without_pictures_of_files_is_laid_plainly_and_reads_no_sizes() {
+    let mut app = App::mosaic();
+    app.s.behavior.thumbnails = false;
+    assert!(asked_for(&app.open_wall(pictures(30))).is_none(), "no picture is shown, so none is measured");
+    let scene = app.wall_scene();
+    assert!(!app.tiles_shown().is_empty(), "the entries are there at once");
+    assert!(!scene.nodes.iter().any(|node| matches!(node.paint, Paint::Picture { .. })));
+    assert!(scene.has_text("p00000.png"), "each with its icon and its name");
+    let tiles: Vec<f32> = scene.hits.iter().filter(|hit| matches!(hit.target, Target::Item(_))).map(|hit| hit.rect.h).collect();
+    assert!(tiles.windows(2).all(|pair| pair[0] == pair[1]), "all of one shape");
+}
+
+#[test]
+fn a_picture_in_a_wall_says_its_name_under_the_pointer() {
+    let mut app = App::mosaic();
+    app.open_wall(pictures(3));
+    app.answer_sizes(|_| (300, 400));
+    let scene = app.wall_scene();
+    let target = Target::Item("p00001.png".into());
+    let name = scene.nodes.iter().find(|node| matches!(&node.paint, Paint::Text { text, .. } if text == "p00001.png")).expect("its name");
+    assert_eq!(name.hover, Some((target, HoverKind::Highlight)), "shown only while the pointer is on the picture");
 }

@@ -43,9 +43,9 @@ pub use identity::{dir_by_id, dir_id};
 pub use net::https_get;
 pub use package::packaged;
 pub use shell::{
-    ComApartment, KnownFolder, autostart, com_apartment, file_icon, known_folders, local_shift, note_installed_version, open, open_file,
-    open_picture, open_url, pick_folder, properties, recycle, reveal, save_file, set_autostart, set_taskbar_auto_hide, system_folders,
-    taskbar_auto_hide, type_name,
+    ComApartment, KnownFolder, autostart, com_apartment, file_icon, file_picture, known_folders, local_shift, note_installed_version, open,
+    open_file, open_picture, open_url, pick_folder, properties, recycle, reveal, save_file, set_autostart, set_taskbar_auto_hide,
+    system_folders, taskbar_auto_hide, type_name,
 };
 pub use surface::{Interaction, Slide, Surface, SurfaceKind};
 pub use system::{Monitor, SystemWatch, cursor, monitor, monitors, system_look, user_language};

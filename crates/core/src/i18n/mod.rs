@@ -398,6 +398,7 @@ pub struct Strings {
     pub view_icons: &'static str,
     pub view_large: &'static str,
     pub view_details: &'static str,
+    pub view_mosaic: &'static str,
     pub view_button: &'static str,
     pub sort_by: &'static str,
     pub sort_name: &'static str,

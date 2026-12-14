@@ -155,7 +155,26 @@ pub struct Entry {
     pub type_name: Arc<str>,
     /// The width and height of a picture, when they were read; otherwise zeros.
     pub pixels: (u32, u32),
+    /// How tall its tile stands in the wall of pictures, in thousandths of the tile's
+    /// width: [`Entry::shape`], kept here while the folder is looked at that way so
+    /// that thousands of tiles are laid by adding numbers. Zero when not worked out.
+    pub wall: u16,
 }
+
+/// The kinds of picture whose width and height are written at the head of the file,
+/// where they can be read without decoding anything.
+pub const SIZED_PICTURES: [&str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico"];
+/// What is put down as the size of a picture whose head was read and told none: it is
+/// not asked again, and stands as a square.
+pub const NO_SIZE: (u32, u32) = (1, 1);
+/// How tall a tile of the wall may stand for its width, at the least and at the most:
+/// a picture longer one way than this shows its middle.
+const SHAPE_SPAN: (u64, u64) = (450, 2400);
+/// The shape of a tile that shows an icon and a name, and of a video's, which is
+/// wider than it is tall until a picture of it says otherwise.
+pub const SHAPE_PLAIN: u16 = 780;
+const SHAPE_VIDEO: u16 = 563;
+const SHAPE_SQUARE: u16 = 1000;
 
 /// The attributes File Explorer shows, in the order it writes their letters.
 const ATTRIBUTE_LETTERS: [(u32, char); 9] =
@@ -188,6 +207,38 @@ impl Entry {
     /// Where below the searched folder the entry lies; empty for one right inside it.
     pub fn below(&self) -> &str {
         self.name.rsplit_once('\\').map_or("", |(folders, _)| folders)
+    }
+
+    /// A picture of a kind that tells its width and height at the head of its file.
+    pub fn tells_its_size(&self) -> bool {
+        !self.is_dir() && is_one_of(split_ext(self.leaf()).1, &SIZED_PICTURES)
+    }
+
+    /// Such a picture whose head has not been read yet.
+    pub fn awaits_its_size(&self) -> bool {
+        self.pixels == (0, 0) && self.tells_its_size()
+    }
+
+    /// How tall the tile of this entry stands in the wall of pictures, in thousandths
+    /// of its width. A picture keeps its own proportions, within what a tile may be;
+    /// one whose size is not known yet holds a square.
+    pub fn shape(&self) -> u16 {
+        match self.pixels {
+            (width, height) if width > 0 && height > 0 && !self.is_dir() => {
+                (u64::from(height) * 1000 / u64::from(width)).clamp(SHAPE_SPAN.0, SHAPE_SPAN.1) as u16
+            }
+            _ if self.is_dir() => SHAPE_PLAIN,
+            _ => {
+                let ext = split_ext(self.leaf()).1;
+                if is_one_of(ext, VIDEO_EXTS) {
+                    SHAPE_VIDEO
+                } else if is_one_of(ext, IMAGE_EXTS) {
+                    SHAPE_SQUARE
+                } else {
+                    SHAPE_PLAIN
+                }
+            }
+        }
     }
 
     /// The name as shown: shortcuts lose their extension, as they do in Explorer.

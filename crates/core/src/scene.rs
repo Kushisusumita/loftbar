@@ -100,6 +100,19 @@ pub enum Paint {
         /// Ask for a small picture of what is in the file, not the icon of its kind.
         thumb: bool,
     },
+    /// A picture of what is in a file, filling the whole of its box whatever the box's
+    /// proportions, its corners rounded: what does not fit is cut off at the edges. A
+    /// soft block holds its place until it has been fetched; where the file has no
+    /// picture to show, `fallback` is drawn in the middle.
+    Picture {
+        path: PathBuf,
+        fallback: Icon,
+        color: Rgba,
+        radius: f32,
+        /// The side of the square the picture is to be fetched to fit in: large enough
+        /// for it to reach across the box both ways.
+        fetch: f32,
+    },
     /// What is behind the window, blurred, under a tint.
     Glass {
         tint: Rgba,

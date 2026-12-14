@@ -8,9 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use loftbar_core::config::{Config, SortBy};
-use loftbar_core::model::{DirId, Entry, EntryKind, ICON_SOURCES, MAX_PICTURES, PICTURE_EXTS, is_picture_name, sort_entries};
+use loftbar_core::model::{DirId, Entry, EntryKind, ICON_SOURCES, MAX_PICTURES, NO_SIZE, PICTURE_EXTS, is_picture_name, sort_entries};
 use loftbar_core::names::{ItemName, split_ext, unique_name};
 use loftbar_core::state::{Failure, Found, is_within};
+use loftbar_core::update::SIZES_AT_ONCE;
 use serde::Deserialize;
 
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -116,8 +117,8 @@ fn name_kinds(entries: &mut [Entry]) {
     }
 }
 
-/// The kinds of picture whose width and height are written at the head of the file.
-const SIZED_PICTURES: [&str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico"];
+/// No picture is wider or taller than this many pixels; a head that says so is not believed.
+const MOST_PIXELS: u32 = 1 << 20;
 /// A file kept in the cloud and not on this disk: opening it would fetch it.
 const NOT_ON_DISK: u32 = 0x0040_0000 | 0x0000_1000;
 /// A JPEG is walked from part to part until the one that tells its size; one made of
@@ -129,8 +130,7 @@ const JPEG_PARTS: usize = 512;
 /// lengths of its parts are followed, a bounded number of times. Files that are not on
 /// this disk are left alone.
 pub fn picture_size(path: &Path, entry: &Entry) -> Option<(u32, u32)> {
-    let sized = SIZED_PICTURES.iter().any(|ext| split_ext(entry.leaf()).1.eq_ignore_ascii_case(ext));
-    if entry.is_dir() || !sized || entry.attributes & NOT_ON_DISK != 0 {
+    if !entry.tells_its_size() || entry.attributes & NOT_ON_DISK != 0 {
         return None;
     }
     let mut file = fs::File::open(path).ok()?;
@@ -215,6 +215,24 @@ fn jpeg_size(file: &mut fs::File) -> Option<(u32, u32)> {
         file.seek(SeekFrom::Current(i64::from(length) - 2)).ok()?;
     }
     None
+}
+
+/// The sizes of the pictures named, each as it lies below `dir`, with the attributes
+/// Windows keeps for it. Every name is answered: one whose head tells no size, or that
+/// is not on this disk, or that does not lie below `dir`, with [`NO_SIZE`], so that it
+/// is not asked again. No more than [`SIZES_AT_ONCE`] are read in one go, whatever is
+/// asked: whoever else waits for the disk gets a turn in between.
+pub fn picture_sizes(dir: &Path, wanted: Vec<(String, u32)>) -> Vec<(String, (u32, u32))> {
+    let sized = wanted.into_iter().take(SIZES_AT_ONCE).map(|(name, attributes)| {
+        let entry = Entry { name, attributes, ..Entry::default() };
+        // A name is a file below the directory and nothing else: no way up, no drive.
+        let below = Path::new(&entry.name).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let size = if below { picture_size(&dir.join(&entry.name), &entry) } else { None };
+        // Proportions are all that is wanted: a size no picture has is no size.
+        let size = size.filter(|(width, height)| (1..=MOST_PIXELS).contains(width) && (1..=MOST_PIXELS).contains(height));
+        (entry.name, size.unwrap_or(NO_SIZE))
+    });
+    sized.collect()
 }
 
 /// What a folder window shows: the first `limit` visible entries in the order asked
@@ -1191,5 +1209,35 @@ mod tests {
         assert_eq!(seen, [("large.png", (800, 600)), ("small.png", (16, 16)), ("notes.txt", (0, 0))]);
         let (plain, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false).expect("listable");
         assert!(plain.iter().all(|e| e.pixels == (0, 0)), "no file is opened unless the order asks for it");
+    }
+
+    #[test]
+    fn every_picture_asked_about_is_answered_and_nothing_outside_the_folder_is_read() {
+        let tmp = TempDir::new("picture-sizes");
+        let dir = tmp.path().join("pictures");
+        fs::create_dir_all(dir.join("deeper")).expect("dirs");
+        fs::write(dir.join("wide.png"), png_head(800, 600)).expect("written");
+        fs::write(dir.join("deeper").join("tall.png"), png_head(300, 900)).expect("written");
+        fs::write(dir.join("broken.png"), "not a picture").expect("written");
+        fs::write(dir.join("huge.png"), png_head(4_000_000, 10)).expect("written");
+        fs::write(tmp.path().join("outside.png"), png_head(7, 7)).expect("written");
+
+        let ask = |names: &[&str]| -> Vec<(String, u32)> { names.iter().map(|name| ((*name).to_owned(), 0)).collect() };
+        let names = ["wide.png", "deeper\\tall.png", "broken.png", "gone.png", "huge.png", "..\\outside.png", "notes.txt"];
+        let answered = picture_sizes(&dir, ask(&names));
+        let sizes: Vec<(u32, u32)> = answered.iter().map(|(_, size)| *size).collect();
+        assert_eq!(answered.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names, "each by its name, in the order asked");
+        assert_eq!(sizes[..2], [(800, 600), (300, 900)], "what a search found lies deeper, and is read where it lies");
+        assert_eq!(sizes[2..], [NO_SIZE; 5], "no size to tell, not there, not believed, not below the folder, not a picture");
+
+        // A file kept in the cloud is not fetched to be measured.
+        assert_eq!(picture_sizes(&dir, vec![("wide.png".into(), 0x0040_0000)]), [("wide.png".to_owned(), NO_SIZE)]);
+    }
+
+    #[test]
+    fn no_more_sizes_are_read_in_one_go_than_a_batch_holds() {
+        let tmp = TempDir::new("picture-batch");
+        let wanted: Vec<(String, u32)> = (0..SIZES_AT_ONCE + 40).map(|n| (format!("{n}.png"), 0)).collect();
+        assert_eq!(picture_sizes(tmp.path(), wanted).len(), SIZES_AT_ONCE);
     }
 }
