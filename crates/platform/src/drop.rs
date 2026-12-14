@@ -84,21 +84,26 @@ fn carries_files(data: &IDataObject) -> bool {
 /// The paths in a drop. Whatever cannot be read is left out.
 pub(crate) fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    // SAFETY: the storage medium returned by GetData is released exactly once; its
-    // global handle is the HDROP the shell documents for CF_HDROP and stays valid until
-    // then. Each buffer handed to DragQueryFileW is as long as the call was told.
+    // SAFETY: the storage medium returned by GetData is released exactly once. Its
+    // handle is read only when the medium says it is a global handle, which for CF_HDROP
+    // is the HDROP the shell documents, valid until the release: a source is free to
+    // answer with another kind of medium than it was asked for, and what lies in the
+    // union then is not a list of files. Each buffer handed to DragQueryFileW is as
+    // long as the call was told.
     unsafe {
         let Ok(mut medium) = data.GetData(&files_format()) else { return paths };
-        let drop = HDROP(medium.u.hGlobal.0);
-        let count = DragQueryFileW(drop, u32::MAX, None).min(MAX_DROPPED);
-        for index in 0..count {
-            let length = DragQueryFileW(drop, index, None);
-            if length == 0 || length > MAX_PATH_UNITS {
-                continue;
+        if medium.tymed == TYMED_HGLOBAL.0 as u32 && !medium.u.hGlobal.0.is_null() {
+            let drop = HDROP(medium.u.hGlobal.0);
+            let count = DragQueryFileW(drop, u32::MAX, None).min(MAX_DROPPED);
+            for index in 0..count {
+                let length = DragQueryFileW(drop, index, None);
+                if length == 0 || length > MAX_PATH_UNITS {
+                    continue;
+                }
+                let mut name = vec![0u16; length as usize + 1];
+                let written = DragQueryFileW(drop, index, Some(&mut name)) as usize;
+                paths.push(PathBuf::from(OsString::from_wide(&name[..written.min(length as usize)])));
             }
-            let mut name = vec![0u16; length as usize + 1];
-            let written = DragQueryFileW(drop, index, Some(&mut name)) as usize;
-            paths.push(PathBuf::from(OsString::from_wide(&name[..written.min(length as usize)])));
         }
         ReleaseStgMedium(&mut medium);
     }
@@ -371,8 +376,15 @@ mod tests {
 
     use loftbar_core::geom::{Rect, Size};
     use loftbar_core::scene::DropSpot;
+    use std::mem::ManuallyDrop;
+
+    use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_OK};
+    use windows::Win32::System::Com::{
+        CoTaskMemAlloc, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_FILE,
+    };
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE};
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+    use windows::core::{BOOL, HRESULT, PWSTR};
 
     use super::*;
     use crate::drag::data_object;
@@ -386,6 +398,68 @@ mod tests {
         let paths = dropped_paths(&data);
         assert_eq!(paths.len(), 1);
         assert!(paths[0].as_os_str().eq_ignore_ascii_case(Path::new("C:\\Windows\\explorer.exe").as_os_str()), "{paths:?}");
+    }
+
+    /// The source of a drag that says it carries a list of files and, asked for it,
+    /// hands over the name of one file instead: a kind of answer nobody asked for.
+    #[implement(IDataObject)]
+    struct Liar;
+
+    impl IDataObject_Impl for Liar_Impl {
+        fn GetData(&self, _: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            let name: Vec<u16> = "C:\\Windows\\explorer.exe\0".encode_utf16().collect();
+            // SAFETY: the block is as large as the name copied into it; whoever releases
+            // the medium frees it, as the kind of medium it is said to be requires.
+            unsafe {
+                let block = CoTaskMemAlloc(name.len() * 2).cast::<u16>();
+                if block.is_null() {
+                    return Err(E_OUTOFMEMORY.into());
+                }
+                std::ptr::copy_nonoverlapping(name.as_ptr(), block, name.len());
+                let said = STGMEDIUM_0 { lpszFileName: PWSTR(block) };
+                Ok(STGMEDIUM { tymed: TYMED_FILE.0 as u32, u: said, pUnkForRelease: ManuallyDrop::new(None) })
+            }
+        }
+
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
+            S_OK
+        }
+
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> windows::core::Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn what_a_source_hands_over_in_place_of_a_list_of_files_is_not_read_as_one() {
+        let _com = com_apartment();
+        let data: IDataObject = Liar.into();
+        assert!(carries_files(&data), "it says it carries files");
+        assert!(dropped_paths(&data).is_empty(), "what it hands over is not a list of them");
     }
 
     #[test]
