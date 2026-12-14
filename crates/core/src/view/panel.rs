@@ -297,7 +297,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Frame {
     // Files let go on the panel's own ground are put on the panel; over a folder they
     // go into it instead. A panel that is out of view takes nothing in: what is held
     // at the edge of the screen brings it out first.
-    let takes_files = s.panel_shown();
+    let takes_files = s.panel_shown() && s.takes_drops();
     if takes_files {
         b.drop_spot(&Target::Panel, l.bar, None, DropInto::Panel);
     }
@@ -425,7 +425,7 @@ fn tab(b: &mut Builder, s: &AppState, l: &PanelLayout, folder: &Folder, rect: Re
         b.part(&target, rect, Paint::Fill { color: pal.solid.alpha(0.96), radius: pal.control_radius });
         b.part(&target, rect, Paint::Stroke { color: pal.accent_fill, radius: pal.control_radius, width: 1.5 });
     }
-    if s.panel_shown() && !folder.missing && s.takes(&folder.path) {
+    if s.panel_shown() && s.takes_drops() && !folder.missing && s.takes(&folder.path) {
         b.drop_spot(&target, rect, Some(clip), DropInto::Dir(folder.path.clone()));
     }
     if s.dropping_on(Surface::Panel) == Some(&target) {
