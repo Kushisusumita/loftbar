@@ -10,7 +10,7 @@ use crate::model::{Entry, Folder};
 use crate::names::split_ext;
 use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
 use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
-use crate::state::{AppState, Listing, OpenFolder, Surface};
+use crate::state::{AppState, Ask, Listing, OpenFolder, Surface};
 use crate::target::Target;
 use crate::update::{MoveBlock, move_block};
 use crate::view::{Frame, PANEL_GAP, Pill, SCREEN_MARGIN, panel, scroll_bar, text_button};
@@ -20,6 +20,8 @@ const HEADER: f32 = 36.0;
 const HEADER_GAP: f32 = 8.0;
 const MIN_COLUMN: f32 = 92.0;
 const TILE_GAP: f32 = 4.0;
+/// How strongly the accent shows under an entry that is picked out.
+const PICKED: f32 = 0.3;
 const TILE_H: f32 = 74.0;
 /// What a search found says, on a line more, where it lies.
 const FOUND_TILE_H: f32 = 90.0;
@@ -161,10 +163,13 @@ fn grid_height(count: usize, columns: usize, tile: f32) -> f32 {
     (rows * tile + (rows - 1.0).max(0.0) * TILE_GAP).max(0.0)
 }
 
-fn ask_text(entry: Option<&Entry>, t: &Strings) -> &'static str {
-    match entry {
-        Some(e) if e.is_dir() => t.delete_folder_text,
-        _ => t.delete_file_text,
+/// What the question about deleting says under its title: one thing for a file, another
+/// for a folder, a third for several entries together.
+fn ask_text(open: &OpenFolder, ask: &Ask, t: &Strings) -> &'static str {
+    match ask.names.as_slice() {
+        [name] if open.listing.entries().iter().any(|e| &e.name == name && e.is_dir()) => t.delete_folder_text,
+        [_] => t.delete_file_text,
+        _ => t.delete_many_text,
     }
 }
 
@@ -220,10 +225,7 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     let viewport = if count == 0 { NOTE_H } else { content.min(kind.max_h).min(room) };
     let mut height = body_top + viewport + tail;
 
-    let asking = open.ask.as_ref().map(|ask| {
-        let entry = open.listing.entries().iter().find(|e| e.name == ask.name);
-        dialog_size(measure, width, ask_text(entry, s.t()))
-    });
+    let asking = open.ask.as_ref().map(|ask| dialog_size(measure, width, ask_text(open, ask, s.t())));
     if let Some(size) = asking {
         height = height.max(size.h + 32.0);
     }
@@ -287,7 +289,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
         move_bar(&mut b, s, &l);
     }
     if let Some(rect) = l.dialog {
-        ask_dialog(&mut b, t, open, whole, rect);
+        ask_dialog(&mut b, s, open, whole, rect);
     }
     Some(Frame { rect: l.rect, scene: b.finish() })
 }
@@ -402,6 +404,7 @@ fn status(b: &mut Builder, s: &AppState, open: &OpenFolder, l: &FlyoutLayout) {
     let found = open.search.as_ref().filter(|_| open.searched()).and_then(|search| search.found.as_ref());
     let (text, color) = match (&open.listing, refused, found) {
         (_, true, _) => (format!("{} \\ / : * ? \" < > |", s.t().bad_name), pal.danger),
+        _ if !open.selected.is_empty() => (fill(s.t().selected_count, &[&open.selected.len().to_string()]), pal.fg),
         (_, _, Some(found)) => (s.lang().objects(found.len()), pal.fg2),
         (Listing::Ready(_), _, _) if !open.searched() => (s.lang().objects(open.total), pal.fg2),
         _ => return,
@@ -494,7 +497,7 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         // A directory just opened comes in one tile after another. What is scrolled into
         // view is simply there: it must keep up with the scroll bar.
         group.enter = (scroll < 1.0).then(|| Enter::Rise { delay_ms: (index - visible.start).min(10) as u16 * 14 });
-        group.fx = if open.dying.as_deref() == Some(&entry.name) {
+        group.fx = if open.dying.contains(&entry.name) {
             Some(Fx::Die)
         } else if open.rename.as_ref().is_some_and(|r| r.name == entry.name && r.error) {
             Some(Fx::Shake)
@@ -571,9 +574,13 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         }
 
         // While something is being moved, only folders other than itself can be entered.
-        let itself = carried.is_some_and(|m| m.name == entry.name && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+        let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
         let enabled = carried.is_none() || (entry.is_dir() && !itself);
         let fade = if enabled { 1.0 } else { 0.4 };
+        if open.selected.contains(&entry.name) {
+            // Picked out: the accent lies under it, whatever the pointer does.
+            b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
+        }
         if enabled {
             // The entry the keyboard is on is marked the way the open folder is on the panel.
             b.button(&target, rect, pal.tile_radius, open.cursor == Some(index), Some(clip));
@@ -654,7 +661,10 @@ fn move_bar(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
     let cancel_w = b.width(t.cancel, BODY_MEDIUM) + 24.0;
     let here = Rect::new(bar.right() - 6.0 - here_w, bar.y + 6.0, here_w, 36.0);
     let cancel = Rect::new(here.x - 8.0 - cancel_w, bar.y + 6.0, cancel_w, 36.0);
-    let question = fill(t.move_question, &[&moving.name]);
+    let question = match moving.names.as_slice() {
+        [name] => fill(t.move_question, &[name]),
+        many => fill(t.move_many_question, &[&s.lang().objects(many.len())]),
+    };
     let text = Rect::new(bar.x + 38.0, bar.y, (cancel.x - 8.0 - bar.x - 38.0).max(0.0), bar.h);
     b.label(&Target::MoveHere, text, &question, BODY, pal.fg, HAlign::Start);
     b.end_group();
@@ -662,10 +672,9 @@ fn move_bar(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
     text_button(b, Target::MoveHere, here, Pill { label, style: BODY_STRONG, fill: Some(pal.accent_fill), ink: pal.on_accent, enabled });
 }
 
-fn ask_dialog(b: &mut Builder, t: &Strings, open: &OpenFolder, whole: Rect, rect: Rect) {
-    let pal = b.pal;
+fn ask_dialog(b: &mut Builder, s: &AppState, open: &OpenFolder, whole: Rect, rect: Rect) {
+    let (pal, t, lang) = (b.pal, s.t(), s.lang());
     let Some(ask) = &open.ask else { return };
-    let entry = open.listing.entries().iter().find(|e| e.name == ask.name);
 
     b.begin_group(&Target::AskCancel, whole, None).enter = Some(Enter::Fade);
     b.part(&Target::AskCancel, whole, Paint::Fill { color: pal.scrim, radius: pal.radius });
@@ -682,10 +691,13 @@ fn ask_dialog(b: &mut Builder, t: &Strings, open: &OpenFolder, whole: Rect, rect
     );
     let inner = rect.inset(18.0, 18.0);
     b.part(&Target::AskConfirm, Rect::new(inner.x, inner.y, 22.0, 22.0), Paint::Icon { icon: Icon::Bin, color: pal.danger, stroke: 1.6 });
-    let title = fill(t.delete_question, &[entry.map_or(ask.name.as_str(), Entry::label)]);
+    let title = match ask.names.as_slice() {
+        [name] => fill(t.delete_question, &[open.listing.entries().iter().find(|e| &e.name == name).map_or(name.as_str(), Entry::label)]),
+        many => fill(t.delete_many_question, &[&lang.objects(many.len())]),
+    };
     b.label(&Target::AskConfirm, Rect::new(inner.x + 32.0, inner.y, inner.w - 32.0, 22.0), &title, TITLE, pal.fg, HAlign::Start);
 
-    let text = ask_text(entry, t);
+    let text = ask_text(open, ask, t);
     let para_h = b.measure.measure(text, BODY, Some(inner.w)).h.ceil();
     let mut y = inner.y + 32.0;
     b.part(
@@ -725,7 +737,7 @@ mod tests {
     use crate::i18n::Lang;
     use crate::model::{EntryKind, TabId};
     use crate::scene::testing::MonoMeasure;
-    use crate::state::{Ask, MoveOp, Rename};
+    use crate::state::{MoveOp, Rename};
 
     fn entry(name: &str, kind: EntryKind) -> Entry {
         Entry { name: name.into(), kind, ..Entry::default() }
@@ -752,7 +764,9 @@ mod tests {
             scroll: 0.0,
             rename: None,
             ask: None,
-            dying: None,
+            dying: Vec::new(),
+            selected: Vec::new(),
+            anchor: None,
             flash: None,
             search: None,
             expected: 0,
@@ -762,6 +776,22 @@ mod tests {
             generation: 1,
         });
         s
+    }
+
+    #[test]
+    fn what_is_picked_wears_the_accent_and_the_window_says_how_many() {
+        let mut s = state(files(4), &[]);
+        let plain = scene(&s);
+        let worn = s.palette().accent_fill.alpha(PICKED);
+        let accent = |sc: &crate::scene::Scene, name: &str| {
+            let target = Target::Item(name.into());
+            sc.nodes.iter().any(|n| n.key.target == target && matches!(n.paint, Paint::Fill { color, .. } if color == worn))
+        };
+        assert!(!accent(&plain, "Файл 01.txt") && plain.has_text(&Lang::Ru.objects(4)));
+        s.open.as_mut().expect("open").selected = vec!["Файл 01.txt".into(), "Файл 03.txt".into()];
+        let picked = scene(&s);
+        assert!(accent(&picked, "Файл 01.txt") && accent(&picked, "Файл 03.txt") && !accent(&picked, "Файл 00.txt"));
+        assert!(picked.has_text("Выбрано: 2") && !picked.has_text(&Lang::Ru.objects(4)));
     }
 
     fn files(count: usize) -> Vec<Entry> {
@@ -901,7 +931,7 @@ mod tests {
     #[test]
     fn while_moving_only_other_folders_can_be_entered() {
         let mut s = state(vec![entry("Архив", EntryKind::Dir), entry("Фото", EntryKind::Dir), entry("a.txt", EntryKind::File)], &[]);
-        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() });
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), names: vec!["Архив".into()] });
         let sc = scene(&s);
         assert!(!sc.has_hit(&Target::Item("Архив".into())), "the folder being moved");
         assert!(sc.has_hit(&Target::Item("Фото".into())));
@@ -915,7 +945,7 @@ mod tests {
     #[test]
     fn a_valid_destination_enables_the_drop_button() {
         let mut s = state(files(1), &["Фото"]);
-        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "a.txt".into() });
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), names: vec!["a.txt".into()] });
         let sc = scene(&s);
         assert!(sc.has_text("Сюда") && sc.has_hit(&Target::MoveHere));
     }
@@ -923,7 +953,7 @@ mod tests {
     #[test]
     fn a_folder_cannot_be_dropped_into_itself() {
         let mut s = state(files(1), &["Архив", "2025"]);
-        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() });
+        s.moving = Some(MoveOp { dir: "C:\\Работа".into(), names: vec!["Архив".into()] });
         let sc = scene(&s);
         assert!(sc.has_text("Нельзя в себя") && !sc.has_hit(&Target::MoveHere));
     }
@@ -931,7 +961,7 @@ mod tests {
     #[test]
     fn the_delete_question_covers_the_window_and_names_the_item() {
         let mut s = state(vec![entry("Steam.lnk", EntryKind::File)], &[]);
-        s.open.as_mut().expect("open").ask = Some(Ask { name: "Steam.lnk".into(), dont_ask: false });
+        s.open.as_mut().expect("open").ask = Some(Ask { names: vec!["Steam.lnk".into()], dont_ask: false });
         let frame = build(&s, &MonoMeasure).expect("open");
         let sc = &frame.scene;
         assert!(sc.has_text("Удалить «Steam»?"));
@@ -989,7 +1019,9 @@ mod search_tests {
             rename: None,
             ask: None,
             flash: None,
-            dying: None,
+            dying: Vec::new(),
+            selected: Vec::new(),
+            anchor: None,
             search: Some(Search { query: query.into(), typing: false, found, keep: 0 }),
             expected: 0,
             cursor: None,

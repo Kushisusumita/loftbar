@@ -78,7 +78,7 @@ pub enum MoveBlock {
 pub fn move_block(moving: &MoveOp, dir: &Path) -> Option<MoveBlock> {
     if same_path(dir, &moving.dir) {
         Some(MoveBlock::AlreadyHere)
-    } else if is_within(dir, &moving.dir.join(&moving.name)) {
+    } else if moving.names.iter().any(|name| is_within(dir, &moving.dir.join(name))) {
         Some(MoveBlock::IntoItself)
     } else {
         None
@@ -353,9 +353,8 @@ impl Cx<'_> {
             }
             TimerId::Toast => (self.s.toast, self.s.forgotten) = (None, 0),
             TimerId::Die => {
-                if let Some(name) = self.s.open.as_ref().and_then(|o| o.dying.clone()) {
-                    self.recycle_item(&name);
-                }
+                let dying = self.s.open.as_ref().map(|o| o.dying.clone()).unwrap_or_default();
+                self.recycle_items(&dying);
             }
             TimerId::Tip => self.s.tip = self.s.tip_for,
             TimerId::Search => self.search_now(),
@@ -411,7 +410,10 @@ impl Cx<'_> {
             Target::Tab(id) => MenuKind::Tab(id),
             Target::FolderRow(id) | Target::FolderIcon(id) | Target::FolderPin(id) => MenuKind::Folder(id),
             Target::Panel | Target::Gear | Target::ListAll | Target::StripPrev | Target::StripNext | Target::AddFolder => MenuKind::Panel,
-            Target::Item(name) if self.s.moving.is_none() => MenuKind::Item(name),
+            Target::Item(name) if self.s.moving.is_none() => {
+                self.menu_is_for(&name);
+                MenuKind::Item(name)
+            }
             _ => return,
         };
         self.open_menu(kind, Anchor::At(p.at));
@@ -470,8 +472,11 @@ impl Cx<'_> {
                 let turned = self.s.behavior.sort == by && !self.s.behavior.sort_desc;
                 self.sort_by(by, turned);
             }
-            Target::Item(name) => self.activate_item(&name),
-            Target::ItemMore(name) if self.s.moving.is_none() => self.open_menu(MenuKind::Item(name), Anchor::Under(p.rect)),
+            Target::Item(name) => self.click_item(&name, p.mods),
+            Target::ItemMore(name) if self.s.moving.is_none() => {
+                self.menu_is_for(&name);
+                self.open_menu(MenuKind::Item(name), Anchor::Under(p.rect));
+            }
             Target::MoveCancel => self.s.moving = None,
             Target::MoveHere => self.move_here(),
             Target::AskCancel => self.with_open(|open| open.ask = None),
@@ -706,13 +711,33 @@ impl Cx<'_> {
                 }
             }
             Key::Delete if plain && !found => {
-                if let Some(name) = here {
-                    self.ask_delete(name);
+                // What is picked goes together; with nothing picked, the entry the
+                // keyboard is on.
+                let picked = self.s.open.as_ref().map(|open| open.selected.clone()).unwrap_or_default();
+                match (picked.first(), here) {
+                    (Some(first), _) => self.ask_delete(self.meant(first)),
+                    (None, Some(name)) => self.ask_delete(vec![name]),
+                    (None, None) => {}
                 }
             }
+            Key::Char('a') if only(true, false, false) => self.with_open(|open| {
+                open.selected = open.shown().iter().map(|entry| entry.name.clone()).collect();
+            }),
             Key::Menu => self.menu_under_cursor(),
             Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End | Key::PageUp | Key::PageDown if !mods.alt => {
+                let from = self.s.open.as_ref().and_then(|open| open.anchor.or(open.cursor));
                 self.move_cursor(key);
+                // With Shift the keyboard picks everything it passes over; with Ctrl it
+                // walks past what is picked; alone it lets go of it, as in File Explorer.
+                self.with_open(|open| match (mods.shift, mods.ctrl, open.cursor) {
+                    (true, _, Some(to)) => {
+                        let from = from.unwrap_or(to).min(open.shown().len().saturating_sub(1));
+                        open.anchor = Some(from);
+                        open.selected = open.shown()[from.min(to)..=from.max(to)].iter().map(|entry| entry.name.clone()).collect();
+                    }
+                    (false, false, _) => (open.selected, open.anchor) = (Vec::new(), None),
+                    _ => {}
+                });
             }
             Key::Char(typed) if plain || only(false, true, false) => self.jump_to(typed),
             _ => {}
@@ -730,6 +755,7 @@ impl Cx<'_> {
     fn start_search(&mut self) {
         self.quiet();
         self.with_open(|open| {
+            (open.selected, open.anchor) = (Vec::new(), None);
             let on_show = open.shown().len();
             let search = open.search.get_or_insert_with(|| Search { keep: on_show, ..Search::default() });
             search.typing = true;
@@ -823,7 +849,9 @@ impl Cx<'_> {
         // `||` stops at the first thing that was there to put away: one layer per press.
         let s = &mut *self.s;
         let in_window = |s: &mut AppState| {
-            s.open.as_mut().is_some_and(|o| o.rename.take().is_some() || o.ask.take().is_some() || o.search.take().is_some())
+            // What is picked is let go before a search is put away.
+            let let_go = |o: &mut OpenFolder| !std::mem::take(&mut o.selected).is_empty();
+            s.open.as_mut().is_some_and(|o| o.rename.take().is_some() || o.ask.take().is_some() || let_go(o) || o.search.take().is_some())
         };
         let put_away = s.confirm.take().is_some()
             || s.drag.take().is_some()
@@ -1009,10 +1037,12 @@ impl Cx<'_> {
             scroll: 0.0,
             rename: None,
             ask: None,
-            dying: None,
+            dying: Vec::new(),
             flash: None,
             search: None,
             pending_rename: None,
+            selected: Vec::new(),
+            anchor: None,
             generation: self.s.generation,
         });
         self.reveal_tab(id);
@@ -1256,10 +1286,12 @@ impl Cx<'_> {
                 scroll: 0.0,
                 rename: None,
                 ask: None,
-                dying: None,
+                dying: Vec::new(),
                 flash: None,
                 search: None,
                 pending_rename: None,
+                selected: Vec::new(),
+                anchor: None,
                 generation,
             };
         });
@@ -1281,8 +1313,8 @@ impl Cx<'_> {
         let (Some(dir), Some(is_dir)) = (self.s.open_dir(), self.entry(name).map(Entry::is_dir)) else { return };
         let carried = self.s.moving.as_ref();
         if is_dir {
-            // A folder cannot be entered while it is the thing being moved.
-            let itself = carried.is_some_and(|m| m.name == name && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+            // A folder cannot be entered while it is one of the things being moved.
+            let itself = carried.is_some_and(|m| m.names.iter().any(|n| n == name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
             if !itself {
                 let mut rel = self.s.open.as_ref().map(|o| o.rel.clone()).unwrap_or_default();
                 // A folder a search found may lie several levels down.
@@ -1309,16 +1341,68 @@ impl Cx<'_> {
     fn move_here(&mut self) {
         let (Some(moving), Some(dir)) = (self.s.moving.as_ref(), self.s.open_dir()) else { return };
         if move_block(moving, &dir).is_none() {
-            let from = moving.dir.join(&moving.name);
-            self.out.push(Effect::Fs(FsRequest::Move { from, to_dir: dir, undo: false }));
+            let moves = moving.names.iter().map(|name| (moving.dir.join(name), dir.clone())).collect();
+            self.out.push(Effect::Fs(FsRequest::Move { moves, undo: false }));
         }
     }
 
-    fn ask_delete(&mut self, name: String) {
-        if self.s.behavior.confirm_delete {
-            self.with_open(|open| open.ask = Some(Ask { name, dont_ask: false }));
+    /// A click on an entry opens it. With Ctrl it picks the entry out, or lets it go;
+    /// with Shift it picks every entry from the one picked last to this one.
+    fn click_item(&mut self, name: &str, mods: Mods) {
+        if !(mods.ctrl || mods.shift) || self.s.moving.is_some() {
+            self.with_open(|open| (open.selected, open.anchor) = (Vec::new(), None));
+            return self.activate_item(name);
+        }
+        let Some(open) = &mut self.s.open else { return };
+        let Some(at) = open.shown().iter().position(|entry| entry.name == name) else { return };
+        if mods.shift {
+            let from = open.anchor.or(open.cursor).unwrap_or(at).min(open.shown().len() - 1);
+            let run: Vec<String> = open.shown()[from.min(at)..=from.max(at)].iter().map(|entry| entry.name.clone()).collect();
+            if !mods.ctrl {
+                open.selected.clear();
+            }
+            for name in run {
+                if !open.selected.contains(&name) {
+                    open.selected.push(name);
+                }
+            }
+            open.anchor = Some(from);
         } else {
-            self.begin_delete(name);
+            match open.selected.iter().position(|picked| picked == name) {
+                Some(index) => drop(open.selected.remove(index)),
+                None => open.selected.push(name.to_owned()),
+            }
+            open.anchor = Some(at);
+        }
+        open.cursor = Some(at);
+    }
+
+    /// The entries an action on `name` is meant for: everything picked, when `name` is
+    /// one of several picked, in the order it stands in the window; otherwise `name` alone.
+    fn meant(&self, name: &str) -> Vec<String> {
+        match &self.s.open {
+            Some(open) if open.selected.len() > 1 && open.selected.iter().any(|picked| picked == name) => {
+                open.shown().iter().filter(|entry| open.selected.contains(&entry.name)).map(|entry| entry.name.clone()).collect()
+            }
+            _ => vec![name.to_owned()],
+        }
+    }
+
+    /// A menu asked for on an entry that is not among the picked ones is about that
+    /// entry alone: the others are let go, as in File Explorer.
+    fn menu_is_for(&mut self, name: &str) {
+        self.with_open(|open| {
+            if !open.selected.iter().any(|picked| picked == name) {
+                (open.selected, open.anchor) = (Vec::new(), None);
+            }
+        });
+    }
+
+    fn ask_delete(&mut self, names: Vec<String>) {
+        if self.s.behavior.confirm_delete {
+            self.with_open(|open| open.ask = Some(Ask { names, dont_ask: false }));
+        } else {
+            self.begin_delete(names);
         }
     }
 
@@ -1328,21 +1412,24 @@ impl Cx<'_> {
             self.s.behavior.confirm_delete = false;
             self.save();
         }
-        self.begin_delete(ask.name);
+        self.begin_delete(ask.names);
     }
 
-    fn begin_delete(&mut self, name: String) {
+    fn begin_delete(&mut self, names: Vec<String>) {
+        self.with_open(|open| (open.selected, open.anchor) = (Vec::new(), None));
         if self.s.behavior.motion {
-            self.with_open(|open| open.dying = Some(name));
+            self.with_open(|open| open.dying = names);
             self.out.push(Effect::Timer(TimerId::Die, DIE_MS));
         } else {
-            self.recycle_item(&name);
+            self.recycle_items(&names);
         }
     }
 
-    fn recycle_item(&mut self, name: &str) {
-        if let (Some(dir), true) = (self.s.open_dir(), self.entry(name).is_some()) {
-            self.out.push(Effect::Fs(FsRequest::Recycle { path: dir.join(name) }));
+    fn recycle_items(&mut self, names: &[String]) {
+        let Some(dir) = self.s.open_dir() else { return };
+        let paths: Vec<PathBuf> = names.iter().filter(|name| self.entry(name).is_some()).map(|name| dir.join(name)).collect();
+        if !paths.is_empty() {
+            self.out.push(Effect::Fs(FsRequest::Recycle { paths }));
         }
     }
 
@@ -1359,7 +1446,7 @@ impl Cx<'_> {
         }
         let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
         self.with_open(|open| {
-            open.dying = None;
+            open.dying.clear();
             open.total = total;
             match result {
                 Ok(mut entries) => {
@@ -1372,6 +1459,9 @@ impl Cx<'_> {
                     if let Some(name) = wanted.filter(|n| entries.iter().any(|e| &e.name == n)) {
                         open.rename = Some(Rename { value: name.clone(), name, error: false });
                     }
+                    // What is picked stays picked for as long as it is there.
+                    open.selected.retain(|name| entries.iter().any(|e| &e.name == name));
+                    open.anchor = open.anchor.filter(|at| *at < entries.len());
                     open.listing = Listing::Ready(entries);
                 }
                 Err(failure) => open.listing = Listing::Failed(failure),
@@ -1386,7 +1476,7 @@ impl Cx<'_> {
         match result {
             Err(failure) => {
                 self.s.forget_when_recycled = None;
-                self.with_open(|open| open.dying = None);
+                self.with_open(|open| open.dying.clear());
                 self.alert(failure.text(t));
             }
             Ok(FsOutcome::Renamed { name }) => self.with_open(|open| open.flash = Some(name)),
@@ -1394,26 +1484,36 @@ impl Cx<'_> {
                 open.pending_rename = Some(name.clone());
                 open.flash = Some(name);
             }),
-            Ok(FsOutcome::Moved { from, to, undo }) => {
+            Ok(FsOutcome::Moved { moved, undo }) => {
                 self.s.moving = None;
-                let name = file_name(&to);
-                self.with_open(|open| open.flash = Some(name));
-                if let (false, Some(to_dir), Some(origin)) = (undo, to.parent(), from.parent()) {
+                let first = moved.first().map(|(_, to)| file_name(to));
+                self.with_open(|open| open.flash = first);
+                if let (false, Some((from, to))) = (undo, moved.first())
+                    && let Some(to_dir) = to.parent()
+                {
                     let place = self.s.folders.iter().find(|f| same_path(&f.path, to_dir));
                     let place = place.map_or_else(|| file_name(to_dir), |f| f.title.clone());
-                    let text = fill(t.toast_moved, &[&file_name(&from), &place]);
-                    self.toast(text, Some(Undo::MoveBack { from: to.clone(), to_dir: origin.to_path_buf() }));
+                    let text = match moved.len() {
+                        1 => fill(t.toast_moved, &[&file_name(from), &place]),
+                        many => fill(t.toast_moved_many, &[&self.s.lang().objects(many), &place]),
+                    };
+                    let back = |(from, to): &(PathBuf, PathBuf)| Some((to.clone(), from.parent()?.to_path_buf()));
+                    self.toast(text, Some(Undo::MoveBack { moves: moved.iter().filter_map(back).collect() }));
                 }
                 self.count_all();
             }
-            // The Recycle Bin is where it can be brought back from.
-            Ok(FsOutcome::Recycled { name }) => {
+            // The Recycle Bin is where they can be brought back from.
+            Ok(FsOutcome::Recycled { names }) => {
                 // A folder deleted from the list of folders leaves the list with it.
                 if let Some(id) = self.s.forget_when_recycled.take() {
                     self.s.folders.retain(|f| f.id != id);
                     self.save();
                 }
-                self.toast(fill(t.toast_trashed, &[&name]), None);
+                let text = match names.as_slice() {
+                    [name] => fill(t.toast_trashed, &[name]),
+                    many => fill(t.toast_trashed_many, &[&self.s.lang().objects(many.len())]),
+                };
+                self.toast(text, None);
                 self.count_all();
             }
             Ok(FsOutcome::PanelFolderCreated { path }) => self.add_folder(path, true),
@@ -1425,7 +1525,7 @@ impl Cx<'_> {
         let Some(Toast { undo: Some(undo), .. }) = self.s.toast.take() else { return };
         self.out.push(Effect::CancelTimer(TimerId::Toast));
         match undo {
-            Undo::MoveBack { from, to_dir } => self.out.push(Effect::Fs(FsRequest::Move { from, to_dir, undo: true })),
+            Undo::MoveBack { moves } => self.out.push(Effect::Fs(FsRequest::Move { moves, undo: true })),
             Undo::Folders(folders) => {
                 self.s.folders = folders;
                 self.count_all();
@@ -1563,7 +1663,7 @@ impl Cx<'_> {
 
     fn end_search(&mut self) {
         if self.s.open.as_mut().and_then(|o| o.search.take()).is_some() {
-            self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
+            self.with_open(|open| (open.scroll, open.cursor, open.selected, open.anchor) = (0.0, None, Vec::new(), None));
             self.out.push(Effect::CancelTimer(TimerId::Search));
         }
     }
@@ -1577,6 +1677,8 @@ impl Cx<'_> {
         if let Some(search) = self.s.open.as_mut().and_then(|o| o.search.as_mut()).filter(|s| s.query.trim() == query) {
             sort_entries(&mut entries, sort.0, sort.1);
             search.found = Some(entries);
+            // What was picked among other entries is not among these.
+            self.with_open(|open| (open.selected, open.anchor) = (Vec::new(), None));
         }
     }
 
@@ -1701,10 +1803,11 @@ impl Cx<'_> {
             }
             MenuAction::MoveItem(name) => {
                 if let Some(dir) = self.s.open_dir() {
-                    self.s.moving = Some(MoveOp { dir, name });
+                    self.s.moving = Some(MoveOp { dir, names: self.meant(&name) });
+                    self.with_open(|open| (open.selected, open.anchor) = (Vec::new(), None));
                 }
             }
-            MenuAction::DeleteItem(name) => self.ask_delete(name),
+            MenuAction::DeleteItem(name) => self.ask_delete(self.meant(&name)),
             MenuAction::RevealItem(name) => {
                 if let Some(dir) = self.s.open_dir() {
                     self.out.push(Effect::Reveal(dir.join(name)));
@@ -1898,7 +2001,7 @@ impl Cx<'_> {
                         self.close_folder();
                     }
                     self.s.forget_when_recycled = Some(id);
-                    self.out.push(Effect::Fs(FsRequest::Recycle { path }));
+                    self.out.push(Effect::Fs(FsRequest::Recycle { paths: vec![path] }));
                 }
             }
             Some(Confirm::DeletePicture(index)) => self.delete_picture(index),

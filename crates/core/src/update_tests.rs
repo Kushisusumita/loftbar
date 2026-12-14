@@ -14,6 +14,8 @@ use crate::theme::SystemLook;
 struct App {
     s: AppState,
     effects: Vec<Effect>,
+    /// The keys held down with the next click.
+    held: Mods,
 }
 
 fn dir(name: &str) -> Entry {
@@ -36,7 +38,8 @@ impl App {
                 FolderConfig { path: format!("C:\\{title}").into(), title, icon: None, pinned: true, id: None, picture: None }
             })
             .collect();
-        Self { s: AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() }
+        let s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
+        Self { s, effects: Vec::new(), held: Mods::default() }
     }
 
     fn new() -> Self {
@@ -51,11 +54,19 @@ impl App {
 
     fn pointer(&mut self, kind: PointerKind, target: Target) -> Vec<Effect> {
         let at = Point::new(100.0, 20.0);
-        self.send(Msg::Pointer(Pointer { kind, target, at, rect: Rect::new(90.0, 2.0, 44.0, 44.0) }))
+        self.send(Msg::Pointer(Pointer { kind, target, at, rect: Rect::new(90.0, 2.0, 44.0, 44.0), mods: self.held }))
     }
 
     fn click(&mut self, target: Target) -> Vec<Effect> {
         self.pointer(PointerKind::Click, target)
+    }
+
+    /// A click with keys held down.
+    fn click_with(&mut self, target: Target, ctrl: bool, shift: bool) -> Vec<Effect> {
+        self.held = Mods { ctrl, shift, alt: false };
+        let effects = self.click(target);
+        self.held = Mods::default();
+        effects
     }
 
     fn context(&mut self, target: Target) -> Vec<Effect> {
@@ -345,11 +356,11 @@ fn a_folder_still_loading_cannot_take_a_new_folder_yet() {
 // ── Deleting ────────────────────────────────────────────────────────────────────
 
 fn recycled() -> FsOutcome {
-    FsOutcome::Recycled { name: "Отчёт.docx".into() }
+    FsOutcome::Recycled { names: vec!["Отчёт.docx".into()] }
 }
 
 fn trash_report() -> Effect {
-    Effect::Fs(FsRequest::Recycle { path: "C:\\Работа\\Отчёт.docx".into() })
+    Effect::Fs(FsRequest::Recycle { paths: vec!["C:\\Работа\\Отчёт.docx".into()] })
 }
 
 #[test]
@@ -357,7 +368,7 @@ fn deleting_asks_first() {
     let mut app = App::new();
     app.open_with(WORK, work_files());
     assert!(app.item_menu("Отчёт.docx", "Удалить").is_empty());
-    assert_eq!(app.open().ask, Some(Ask { name: "Отчёт.docx".into(), dont_ask: false }));
+    assert_eq!(app.open().ask, Some(Ask { names: vec!["Отчёт.docx".into()], dont_ask: false }));
     app.click(Target::AskCancel);
     assert_eq!(app.open().ask, None);
     assert!(app.effects.iter().all(|e| !matches!(e, Effect::Fs(_))));
@@ -369,7 +380,7 @@ fn a_confirmed_delete_plays_out_and_then_moves_the_item_to_the_recycle_bin() {
     app.open_with(WORK, work_files());
     app.item_menu("Отчёт.docx", "Удалить");
     assert_eq!(app.click(Target::AskConfirm), vec![Effect::Timer(TimerId::Die, DIE_MS)]);
-    assert_eq!(app.open().dying.as_deref(), Some("Отчёт.docx"));
+    assert_eq!(app.open().dying, ["Отчёт.docx"]);
     assert_eq!(app.send(Msg::Timer(TimerId::Die)), vec![trash_report()]);
 }
 
@@ -416,7 +427,7 @@ fn a_failed_file_operation_is_reported_and_the_item_stays() {
     app.click(Target::AskConfirm);
     app.send(Msg::Fs(Err(Failure::Denied)));
     assert_eq!(app.toast_text(), "Нет доступа: объект защищён или занят другой программой");
-    assert_eq!(app.open().dying, None);
+    assert!(app.open().dying.is_empty());
     assert!(app.s.toast.as_ref().is_some_and(|t| t.undo.is_none()));
 }
 
@@ -439,13 +450,13 @@ fn carrying(name: &str) -> App {
 }
 
 fn move_report(to_dir: &str) -> Effect {
-    Effect::Fs(FsRequest::Move { from: "C:\\Работа\\Отчёт.docx".into(), to_dir: to_dir.into(), undo: false })
+    Effect::Fs(FsRequest::Move { moves: vec![("C:\\Работа\\Отчёт.docx".into(), to_dir.into())], undo: false })
 }
 
 #[test]
 fn move_picks_the_item_up() {
     let app = carrying("Отчёт.docx");
-    assert_eq!(app.s.moving, Some(MoveOp { dir: "C:\\Работа".into(), name: "Отчёт.docx".into() }));
+    assert_eq!(app.s.moving, Some(MoveOp { dir: "C:\\Работа".into(), names: vec!["Отчёт.docx".into()] }));
 }
 
 #[test]
@@ -477,7 +488,7 @@ fn a_folder_cannot_be_entered_or_dropped_into_itself() {
     let mut app = carrying("Архив");
     assert!(app.click(Target::Item("Архив".into())).is_empty(), "the carried folder does not open");
     assert!(app.open().rel.is_empty());
-    let stuck = MoveOp { dir: "C:\\Работа".into(), name: "Архив".into() };
+    let stuck = MoveOp { dir: "C:\\Работа".into(), names: vec!["Архив".into()] };
     assert_eq!(move_block(&stuck, Path::new("C:\\Работа\\Архив\\2025")), Some(MoveBlock::IntoItself));
     assert_eq!(move_block(&stuck, Path::new("c:\\работа")), Some(MoveBlock::AlreadyHere));
     assert_eq!(move_block(&stuck, Path::new("C:\\Работа\\Архив 2")), None);
@@ -490,24 +501,153 @@ fn files_are_not_opened_while_something_is_being_moved() {
     assert!(app.s.open.is_some());
 }
 
+// ── Several entries at once ─────────────────────────────────────────────────────
+
+fn item(name: &str) -> Target {
+    Target::Item(name.into())
+}
+
+fn picked(app: &App) -> Vec<&str> {
+    app.open().selected.iter().map(String::as_str).collect()
+}
+
+#[test]
+fn ctrl_picks_entries_out_one_by_one_and_a_plain_click_lets_them_go() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.click_with(item("Отчёт.docx"), true, false);
+    assert_eq!(picked(&app), ["Отчёт.docx"]);
+    assert!(effects.iter().all(|effect| !matches!(effect, Effect::Open(_))), "picked, not opened");
+    app.click_with(item("Архив"), true, false);
+    assert_eq!(picked(&app), ["Отчёт.docx", "Архив"]);
+    let window = view::flyout::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(window.has_text("Выбрано: 2"), "the window says how many");
+    app.click_with(item("Отчёт.docx"), true, false);
+    assert_eq!(picked(&app), ["Архив"], "a second Ctrl-click lets one go");
+
+    // A plain click is what it always was: it opens, and nothing stays picked.
+    app.click(item("Архив"));
+    assert_eq!(app.open().rel, ["Архив"]);
+    assert!(app.open().selected.is_empty());
+}
+
+#[test]
+fn shift_picks_a_run_from_the_entry_picked_last() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![file("a"), file("b"), file("c"), file("d"), file("e")]);
+    app.click_with(item("b"), true, false);
+    app.click_with(item("d"), false, true);
+    assert_eq!(picked(&app), ["b", "c", "d"]);
+    app.click_with(item("a"), false, true);
+    assert_eq!(picked(&app), ["a", "b"], "the run turns round the entry it began at");
+    app.click_with(item("e"), true, false);
+    app.click_with(item("d"), true, true);
+    assert_eq!(picked(&app), ["a", "b", "e", "d"], "with Ctrl as well, a run is added to what is picked");
+}
+
+#[test]
+fn the_keyboard_picks_too_and_escape_lets_go_before_it_closes_anything() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![file("a"), file("b"), file("c"), file("d")]);
+    let ctrl = Mods { ctrl: true, ..Mods::default() };
+    let shift = Mods { shift: true, ..Mods::default() };
+    app.key_with(Key::Char('a'), ctrl);
+    assert_eq!(picked(&app), ["a", "b", "c", "d"]);
+    app.key(Key::Escape);
+    assert!(app.open().selected.is_empty() && app.s.open.is_some(), "one layer for each press");
+
+    app.key(Key::Right);
+    app.key_with(Key::Right, shift);
+    app.key_with(Key::Right, shift);
+    assert_eq!(picked(&app), ["a", "b", "c"], "Shift picks what the keyboard passes over");
+    app.key_with(Key::Left, shift);
+    assert_eq!(picked(&app), ["a", "b"]);
+    app.key_with(Key::Right, ctrl);
+    assert_eq!(picked(&app), ["a", "b"], "with Ctrl the keyboard walks past what is picked");
+    app.key(Key::Left);
+    assert!(app.open().selected.is_empty(), "alone it lets go, as in File Explorer");
+}
+
+#[test]
+fn delete_takes_everything_that_is_picked() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click_with(item("Бюджет.xlsx"), true, false);
+    app.click_with(item("Отчёт.docx"), true, false);
+    app.key(Key::Delete);
+    assert_eq!(app.open().ask.as_ref().map(|ask| ask.names.len()), Some(2));
+    let asked = view::flyout::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(asked.has_text("Удалить 2 объекта?") && asked.has_text("Они переместятся в корзину Windows."));
+
+    app.click(Target::AskConfirm);
+    assert_eq!(app.open().dying, ["Бюджет.xlsx", "Отчёт.docx"]);
+    assert!(app.open().selected.is_empty());
+    let effects = app.send(Msg::Timer(TimerId::Die));
+    let paths = vec!["C:\\Работа\\Бюджет.xlsx".into(), "C:\\Работа\\Отчёт.docx".into()];
+    assert_eq!(effects, vec![Effect::Fs(FsRequest::Recycle { paths })]);
+    app.send(Msg::Fs(Ok(FsOutcome::Recycled { names: vec!["Бюджет.xlsx".into(), "Отчёт.docx".into()] })));
+    assert_eq!(app.toast_text(), "В корзине: 2 объекта");
+}
+
+#[test]
+fn the_menu_of_picked_entries_moves_or_deletes_them_together() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click_with(item("Бюджет.xlsx"), true, false);
+    app.click_with(item("Отчёт.docx"), true, false);
+    app.context(item("Отчёт.docx"));
+    assert_eq!(app.labels(), ["Переместить…", "Удалить"], "what can be done with several at once");
+    app.pick("Переместить…");
+    let moving = app.s.moving.clone().expect("picked up");
+    assert_eq!(moving.names, ["Бюджет.xlsx", "Отчёт.docx"], "in the order they stand in the window");
+    let bar = view::flyout::build(&app.s, &MonoMeasure).expect("open").scene;
+    assert!(bar.has_text("Куда переместить 2 объекта?"));
+
+    app.click(Target::Tab(GAMES));
+    app.list(vec![]);
+    let effects = app.click(Target::MoveHere);
+    let moves = vec![("C:\\Работа\\Бюджет.xlsx".into(), "C:\\Игры".into()), ("C:\\Работа\\Отчёт.docx".into(), "C:\\Игры".into())];
+    assert!(effects.contains(&Effect::Fs(FsRequest::Move { moves, undo: false })));
+    let moved = vec![
+        ("C:\\Работа\\Бюджет.xlsx".into(), "C:\\Игры\\Бюджет.xlsx".into()),
+        ("C:\\Работа\\Отчёт.docx".into(), "C:\\Игры\\Отчёт.docx".into()),
+    ];
+    app.send(Msg::Fs(Ok(FsOutcome::Moved { moved, undo: false })));
+    assert_eq!(app.toast_text(), "2 объекта → «Игры»");
+    let effects = app.click(Target::Undo);
+    let back = vec![("C:\\Игры\\Бюджет.xlsx".into(), "C:\\Работа".into()), ("C:\\Игры\\Отчёт.docx".into(), "C:\\Работа".into())];
+    assert!(effects.contains(&Effect::Fs(FsRequest::Move { moves: back, undo: true })), "all of them go back");
+}
+
+#[test]
+fn a_menu_asked_for_on_an_entry_that_is_not_picked_is_about_that_entry_alone() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click_with(item("Бюджет.xlsx"), true, false);
+    app.click_with(item("Отчёт.docx"), true, false);
+    app.context(item("Архив"));
+    assert!(app.open().selected.is_empty(), "the others are let go");
+    assert!(app.labels().contains(&"Переименовать".to_owned()), "the menu of one entry");
+
+    // What is picked is forgotten when the folder shows other things.
+    app.click_with(item("Отчёт.docx"), true, false);
+    app.list(vec![file("Бюджет.xlsx")]);
+    assert!(app.open().selected.is_empty(), "the picked entry is gone from the folder");
+}
+
 #[test]
 fn a_finished_move_is_announced_and_can_be_undone() {
     let mut app = carrying("Отчёт.docx");
-    app.send(Msg::Fs(Ok(FsOutcome::Moved {
-        from: "C:\\Работа\\Отчёт.docx".into(), to: "C:\\Игры\\Отчёт.docx".into(), undo: false
-    })));
+    let moved = vec![("C:\\Работа\\Отчёт.docx".into(), "C:\\Игры\\Отчёт.docx".into())];
+    app.send(Msg::Fs(Ok(FsOutcome::Moved { moved, undo: false })));
     assert_eq!(app.s.moving, None);
     assert_eq!(app.toast_text(), "«Отчёт.docx» → «Игры»");
 
     let effects = app.click(Target::Undo);
-    assert!(effects.contains(&Effect::Fs(FsRequest::Move {
-        from: "C:\\Игры\\Отчёт.docx".into(),
-        to_dir: "C:\\Работа".into(),
-        undo: true
-    })));
-    app.send(Msg::Fs(Ok(FsOutcome::Moved {
-        from: "C:\\Игры\\Отчёт.docx".into(), to: "C:\\Работа\\Отчёт.docx".into(), undo: true
-    })));
+    let back = vec![("C:\\Игры\\Отчёт.docx".into(), "C:\\Работа".into())];
+    assert!(effects.contains(&Effect::Fs(FsRequest::Move { moves: back, undo: true })));
+    let moved = vec![("C:\\Игры\\Отчёт.docx".into(), "C:\\Работа\\Отчёт.docx".into())];
+    app.send(Msg::Fs(Ok(FsOutcome::Moved { moved, undo: true })));
     assert_eq!(app.s.toast, None, "the way back is silent");
 }
 
@@ -1055,7 +1195,13 @@ fn clicking_a_slider_track_jumps_to_that_point() {
     let mut app = App::new();
     let track = Rect::new(200.0, 100.0, 150.0, 24.0);
     let at = Point::new(200.0 + 150.0 * 0.25, 110.0);
-    app.send(Msg::Pointer(Pointer { kind: PointerKind::Click, target: Target::Range(RangeKey::Radius), at, rect: track }));
+    app.send(Msg::Pointer(Pointer {
+        kind: PointerKind::Click,
+        target: Target::Range(RangeKey::Radius),
+        at,
+        rect: track,
+        mods: Mods::default(),
+    }));
     assert_eq!(app.s.look.radius.get(), 6);
 }
 
@@ -1435,7 +1581,7 @@ fn a_font_is_fetched_from_google_fonts_by_a_link_typed_into_a_field() {
 fn settings_from_another_machine_have_their_font_fetched_again_once() {
     let mut cfg = Config::default();
     (cfg.look.google_font, cfg.look.google_fonts) = (Some("Inter".into()), true);
-    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
+    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new(), held: Mods::default() };
     let asked = app.send(Msg::Fonts { system: vec!["Arial".into()], fetched: Vec::new() });
     assert_eq!(asked, vec![Effect::FetchFont("Inter".into())]);
     app.send(Msg::FontFetched(Err(Failure::FontNotFetched)));
@@ -1446,7 +1592,7 @@ fn settings_from_another_machine_have_their_font_fetched_again_once() {
     // Google Fonts that is switched off.
     let mut cfg = Config::default();
     (cfg.look.font, cfg.look.google_font) = (Some("Some Corporate Sans".into()), Some("Inter".into()));
-    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new() };
+    let mut app = App { s: AppState::new(cfg, Size::new(1440.0, 810.0), Lang::Ru), effects: Vec::new(), held: Mods::default() };
     assert!(app.send(Msg::Fonts { system: vec!["Arial".into()], fetched: Vec::new() }).is_empty());
 }
 
@@ -1465,6 +1611,7 @@ fn a_folder_windows_keeps_for_the_user_can_leave_the_list_and_is_never_deleted_f
         target: Target::MenuItem(3),
         at: Point::default(),
         rect: Rect::default(),
+        mods: Mods::default(),
     }));
     assert!(effects.iter().all(|effect| !matches!(effect, Effect::Fs(_))) && app.s.confirm.is_none());
 
@@ -2377,7 +2524,7 @@ fn the_entry_under_the_keyboard_can_be_renamed_deleted_and_asked_about() {
     app.send(Msg::Edit(EditMsg::Cancel));
 
     app.key(Key::Delete);
-    assert_eq!(app.open().ask.as_ref().map(|a| a.name.as_str()), Some("Отчёт.docx"));
+    assert_eq!(app.open().ask.as_ref().map(|a| a.names.as_slice()), Some(["Отчёт.docx".to_owned()].as_slice()));
     assert_eq!(app.key(Key::Enter), vec![Effect::Timer(TimerId::Die, DIE_MS)], "Enter agrees");
 
     let mut app = App::new();
@@ -2505,6 +2652,7 @@ fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is
         target: Target::Seg(SegKey::Position, 1),
         at: Point::default(),
         rect: Rect::default(),
+        mods: Mods::default(),
     }));
     assert_eq!(app.s.look.position, Position::Top, "the left edge is closed");
     // The row lies below what a low screen shows of the tab at first.
@@ -2784,9 +2932,9 @@ fn deleting_a_folder_from_the_list_asks_first_and_recycles_its_directory() {
     app.context(Target::FolderPin(WORK));
     assert!(app.pick("Удалить папку…").is_empty(), "first the question");
     assert_eq!(app.s.confirm, Some(Confirm::DeleteFolder(WORK)));
-    assert_eq!(app.agree(), vec![Effect::Fs(FsRequest::Recycle { path: "C:\\Работа".into() })]);
+    assert_eq!(app.agree(), vec![Effect::Fs(FsRequest::Recycle { paths: vec!["C:\\Работа".into()] })]);
     assert!(app.s.folder(WORK).is_some(), "it stays listed until the disk has agreed");
-    app.send(Msg::Fs(Ok(FsOutcome::Recycled { name: "Работа".into() })));
+    app.send(Msg::Fs(Ok(FsOutcome::Recycled { names: vec!["Работа".into()] })));
     assert!(app.s.folder(WORK).is_none() && app.saved());
 
     // A directory the Recycle Bin would not take stays, and so does its folder.
@@ -2797,7 +2945,7 @@ fn deleting_a_folder_from_the_list_asks_first_and_recycles_its_directory() {
     app.agree();
     app.send(Msg::Fs(Err(Failure::NotRecycled)));
     assert!(app.s.folder(GAMES).is_some());
-    app.send(Msg::Fs(Ok(FsOutcome::Recycled { name: "other.txt".into() })));
+    app.send(Msg::Fs(Ok(FsOutcome::Recycled { names: vec!["other.txt".into()] })));
     assert!(app.s.folder(GAMES).is_some(), "a later deletion of something else does not take it along");
 }
 
@@ -2831,8 +2979,11 @@ fn the_starter_folders_are_called_by_their_names_in_the_language_in_use() {
         picture: None,
     };
     let folders = vec![named("Музыка"), named("Downloads"), named("Мои игры")];
-    let mut app =
-        App { s: AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::En), effects: Vec::new() };
+    let mut app = App {
+        s: AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::En),
+        effects: Vec::new(),
+        held: Mods::default(),
+    };
     let titles = |app: &App| app.s.folders.iter().map(|f| f.title.clone()).collect::<Vec<_>>();
     assert_eq!(titles(&app), ["Music", "Downloads", "Мои игры"], "named when the interface was Russian, read in English now");
     assert_eq!(app.s.folders[0].icon, Icon::Note, "and still wearing the icon of what it is");
