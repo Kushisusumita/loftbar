@@ -41,6 +41,13 @@ const MAX_SENSORS: usize = 15;
 const SAVE_TIMER: u32 = 100;
 const SYSTEM_TIMER: u32 = 101;
 const SENSOR_TIMER: u32 = 102;
+const SCREEN_TIMER: u32 = 103;
+/// A program that came to the front may fill its monitor only a moment later: it is
+/// looked at again after each of these waits.
+const SCREEN_SETTLE_MS: [u32; 3] = [600, 2000, 5000];
+/// While a program has a monitor to itself, how often it is asked whether it still does:
+/// it may leave without the user's work changing hands.
+const SCREEN_WATCH_MS: u32 = 2000;
 /// Settings are written once things have been quiet for this long: a slider drag is one save.
 const SAVE_DELAY_MS: u32 = 400;
 /// Windows announces one change of appearance with a burst of messages.
@@ -181,6 +188,10 @@ pub struct Shell {
     poke_panel: bool,
     /// The full-screen program the log was last told about.
     held_back_by: Option<isize>,
+    /// The monitors, by id, that a full-screen program has to itself.
+    taken: Vec<isize>,
+    /// How many of the looks after a change of program are still to come.
+    screen_looks: usize,
     edit: EditField,
     appbar: AppBar,
     _drop_zone: Option<DropZone>,
@@ -228,6 +239,8 @@ impl Shell {
             summoned_by: None,
             poke_panel: false,
             held_back_by: None,
+            taken: Vec::new(),
+            screen_looks: 0,
             edit: EditField::new()?,
             appbar: AppBar::new(&panel),
             _drop_zone: DropZone::new(&panel).inspect_err(|e| log::error(&format!("nothing can be dropped on the panel: {e}"))).ok(),
@@ -253,6 +266,7 @@ impl Shell {
                 self.reload_fonts();
                 self.send(Msg::SystemFolders(loftbar_platform::system_folders()));
                 self.send(Msg::Neighbours(self.shared_edges(&self.monitor)));
+                self.look_at_screens();
                 self.send(Msg::Started);
                 // A panel that hides shows nothing at all when first started; the
                 // settings window says that it is here and what it can do.
@@ -276,11 +290,26 @@ impl Shell {
                 if !loftbar_platform::foreground_is_ours() {
                     self.send(Msg::Deactivated);
                 }
+                // Another program in front may be one that fills a monitor, now or in a
+                // moment.
+                self.look_at_screens();
+                self.screen_looks = SCREEN_SETTLE_MS.len();
+                loftbar_platform::set_timer(SCREEN_TIMER, SCREEN_SETTLE_MS[0]);
             }
             Event::Activation { .. } => {}
             Event::Timer(SAVE_TIMER) => self.worker.send(Job::Save(self.state.config().to_toml())),
             Event::Timer(SYSTEM_TIMER) => self.refresh_system(),
             Event::Timer(SENSOR_TIMER) => self.summon(),
+            Event::Timer(SCREEN_TIMER) => {
+                self.look_at_screens();
+                self.screen_looks = self.screen_looks.saturating_sub(1);
+                let settling = SCREEN_SETTLE_MS.len().checked_sub(self.screen_looks).and_then(|next| SCREEN_SETTLE_MS.get(next));
+                match settling.filter(|_| self.screen_looks > 0) {
+                    Some(wait) => loftbar_platform::set_timer(SCREEN_TIMER, *wait),
+                    None if !self.taken.is_empty() => loftbar_platform::set_timer(SCREEN_TIMER, SCREEN_WATCH_MS),
+                    None => {}
+                }
+            }
             Event::Timer(code) => {
                 if let Some(id) = timer_id(code) {
                     self.send(Msg::Timer(id));
@@ -348,7 +377,7 @@ impl Shell {
             let msg = match interaction {
                 Interaction::Hover(inside) if window == PANEL => {
                     // A game or a presentation has the screen: the edge does not summon the panel.
-                    if inside && !self.state.panel_shown() && self.held_back(self.monitor) {
+                    if inside && !self.state.panel_shown() && self.edge_closed(self.monitor) {
                         continue;
                     }
                     // Coming back to a panel that still stands there needs no dwell.
@@ -373,16 +402,36 @@ impl Shell {
         }
     }
 
-    /// Whether a game, a film or a slide show has `monitor` to itself, so that its edge
-    /// summons nothing. What it is goes to the log once: a panel that will not come out
-    /// can then be explained.
-    fn held_back(&mut self, monitor: Monitor) -> bool {
-        let Some(app) = loftbar_platform::fullscreen_app_on(&monitor) else { return false };
-        if self.held_back_by != Some(app.id) {
+    /// Looks at what is on the monitors now: which of them a game, a film or a slide show
+    /// has to itself. The edges of the screen follow from that: see [`Self::closed`].
+    /// What has a monitor goes to the log once: a panel that will not come out can then
+    /// be explained.
+    fn look_at_screens(&mut self) {
+        let apps = loftbar_platform::fullscreen_apps_on(&self.monitors);
+        if let Some(app) = apps.iter().flatten().next()
+            && self.held_back_by != Some(app.id)
+        {
             self.held_back_by = Some(app.id);
             log::note(&format!("the screen edge summons nothing while {} has the monitor", app.what));
         }
-        true
+        let taken = |(monitor, app): (&Monitor, &Option<_>)| app.is_some().then_some(monitor.id);
+        self.taken = self.monitors.iter().zip(&apps).filter_map(taken).collect();
+        if !self.taken.is_empty() && self.screen_looks == 0 {
+            loftbar_platform::set_timer(SCREEN_TIMER, SCREEN_WATCH_MS);
+        }
+    }
+
+    /// Whether the edge of the monitor with this id summons nothing just now. The panel's
+    /// own window and the sensors keep away from such an edge altogether, so that the
+    /// pointer there stays the business of the program under it.
+    fn closed(&self, monitor: isize) -> bool {
+        self.taken.contains(&monitor)
+    }
+
+    /// Looks again, and says whether the edge of `monitor` is closed.
+    fn edge_closed(&mut self, monitor: Monitor) -> bool {
+        self.look_at_screens();
+        self.closed(monitor.id)
     }
 
     /// Brings the panel out without the dwell the screen edge normally asks for.
@@ -419,7 +468,7 @@ impl Shell {
         let wanted = self.summoned_by.take().and_then(|index| self.sensor_plan.as_ref()?.others.get(index).copied());
         let Some(monitor) = wanted else { return };
         let still_there = at_edge(monitor.bounds(), self.state.look.position, loftbar_platform::cursor());
-        if !still_there || self.state.busy() || self.held_back(monitor) {
+        if !still_there || self.state.busy() || self.edge_closed(monitor) {
             return;
         }
         self.monitor = monitor;
@@ -437,7 +486,7 @@ impl Shell {
         // Not on a monitor whose edge another monitor lies beyond: the pointer must
         // cross there freely.
         let free = |m: &&Monitor| !(mind && self.shared_edges(m).has(edge));
-        let elsewhere = self.monitors.iter().filter(|m| hiding && m.id != self.monitor.id);
+        let elsewhere = self.monitors.iter().filter(|m| hiding && m.id != self.monitor.id && !self.closed(m.id));
         let others: Vec<Monitor> = elsewhere.filter(free).take(MAX_SENSORS).copied().collect();
         let plan = SensorPlan { others, edge };
         if self.sensor_plan.as_ref() == Some(&plan) {
@@ -620,6 +669,7 @@ impl Shell {
         let current = self.monitors.iter().find(|m| m.id == self.monitor.id).or(self.monitors.first());
         self.monitor = current.copied().unwrap_or_else(loftbar_platform::monitor);
         self.sensor_plan = None;
+        self.look_at_screens();
         self.send(Msg::Screen { size: self.monitor.size, taskbar: self.monitor.bottom_reserved });
         self.send(Msg::Neighbours(self.shared_edges(&self.monitor)));
         self.send(Msg::SystemLook(loftbar_platform::system_look()));
@@ -678,6 +728,10 @@ impl Shell {
         let motion = state.behavior.motion;
         let edge = state.look.position;
 
+        // A panel that never hides still makes way for a full-screen program on its
+        // monitor, unless the user has something of the panel's open over it.
+        let made_way = self.taken.contains(&monitor.id) && !state.panel_pinned();
+        let slide = Slide { shown: state.panel_shown() && !made_way, edge, listens: !self.closed(monitor.id) };
         let panel = view::panel::build(state, measure);
         let flyout = view::flyout::build(state, measure);
         let menu = view::menu::build(state, measure);
@@ -687,7 +741,7 @@ impl Shell {
 
         // Later surfaces lie over earlier ones when they appear together.
         let shown = [
-            self.panel.present(Some(panel), monitor, motion, Some(Slide { shown: state.panel_shown(), edge })),
+            self.panel.present(Some(panel), monitor, motion, Some(slide)),
             self.flyout.present(flyout, monitor, motion, None),
             self.settings.present(view::settings::build(state, measure), monitor, motion, None),
             self.menu.present(menu, monitor, motion, None),
