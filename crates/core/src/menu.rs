@@ -237,6 +237,13 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
             item(t.properties, Icon::Info, MenuAction::Properties(owned())),
         ];
     }
+    // Several entries picked together are moved or deleted together; the rest is for one.
+    if open.selected.len() > 1 && open.selected.iter().any(|picked| picked == name) {
+        return vec![
+            item(t.move_item, Icon::Move, MenuAction::MoveItem(owned())),
+            item(t.delete, Icon::Bin, MenuAction::DeleteItem(owned())).separated().danger(),
+        ];
+    }
     let mut items = vec![
         item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
         item(t.rename, Icon::Pen, MenuAction::RenameItem(owned())),

@@ -11,7 +11,7 @@ use loftbar_core::i18n::{Lang, Strings, fill};
 use loftbar_core::model::{ICON_SOURCES, PICTURE_EXTS};
 use loftbar_core::release::Manifest;
 use loftbar_core::state::{
-    AppState, EditMsg, Effect, Failure, Msg, Pointer, PointerKind, SharedEdges, Surface as Place, SystemToggles, TimerId,
+    AppState, EditMsg, Effect, Failure, Mods, Msg, Pointer, PointerKind, SharedEdges, Surface as Place, SystemToggles, TimerId,
 };
 use loftbar_core::update::update;
 use loftbar_core::view;
@@ -280,7 +280,7 @@ impl Shell {
             Event::Summoned => self.send(Msg::Summon),
             Event::DiskChanged => self.send(Msg::DiskChanged),
             Event::Mouse { window, kind, .. } if window.0 >= FIRST_SENSOR => self.sensor(usize::from(window.0 - FIRST_SENSOR), kind),
-            Event::Mouse { window, kind, x, y } => self.mouse(window, kind, x, y),
+            Event::Mouse { window, kind, x, y, mods } => self.mouse(window, kind, x, y, mods),
             Event::Key { window, key, mods } => {
                 if let Some((_, place)) = self.surface(window) {
                     self.send(Msg::Key { surface: place, key, mods });
@@ -369,14 +369,14 @@ impl Shell {
         }
     }
 
-    fn mouse(&mut self, window: WindowId, kind: MouseKind, x: i32, y: i32) {
+    fn mouse(&mut self, window: WindowId, kind: MouseKind, x: i32, y: i32, mods: Mods) {
         let Some((surface, place)) = self.surface(window) else { return };
         let interactions = match surface.pointer(kind, x, y) {
             Ok(interactions) => interactions,
             Err(error) => return log::error(&error.to_string()),
         };
         for interaction in interactions {
-            let pointer = |kind, target, at, rect| Msg::Pointer(Pointer { kind, target, at, rect });
+            let pointer = |kind, target, at, rect| Msg::Pointer(Pointer { kind, target, at, rect, mods });
             let msg = match interaction {
                 Interaction::Hover(inside) if window == PANEL => {
                     // A game or a presentation has the screen, or the panel keeps to the

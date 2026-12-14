@@ -62,12 +62,13 @@ pub enum MouseKind {
 pub enum Event {
     /// The loop is running; windows may be created.
     Started,
-    /// Pointer activity over a surface, in client pixels.
+    /// Pointer activity over a surface, in client pixels, and the keys held with it.
     Mouse {
         window: WindowId,
         kind: MouseKind,
         x: i32,
         y: i32,
+        mods: Mods,
     },
     /// A key was pressed while `window` had the keyboard.
     Key {
@@ -394,7 +395,7 @@ mod tests {
     }
 
     fn moved(x: i32) -> Event {
-        Event::Mouse { window: WindowId(0), kind: MouseKind::Move, x, y: 0 }
+        Event::Mouse { window: WindowId(0), kind: MouseKind::Move, x, y: 0, mods: Mods::default() }
     }
 
     #[test]

@@ -345,9 +345,15 @@ fn point(lparam: LPARAM) -> (i32, i32) {
     (i32::from(packed as u16 as i16), i32::from((packed >> 16) as u16 as i16))
 }
 
-fn mouse(id: WindowId, kind: MouseKind, lparam: LPARAM) -> LRESULT {
+/// In the `WPARAM` of a mouse message: Shift and Ctrl are held.
+const MK_SHIFT: usize = 0x0004;
+const MK_CONTROL: usize = 0x0008;
+
+fn mouse(id: WindowId, kind: MouseKind, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let (x, y) = point(lparam);
-    dispatch(Event::Mouse { window: id, kind, x, y });
+    // Ctrl and Shift as the message itself says them; it has no word for Alt.
+    let mods = Mods { ctrl: wparam.0 & MK_CONTROL != 0, shift: wparam.0 & MK_SHIFT != 0, alt: held().alt };
+    dispatch(Event::Mouse { window: id, kind, x, y, mods });
     LRESULT(0)
 }
 
@@ -370,17 +376,17 @@ extern "system" fn surface_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             // SAFETY: `track` is initialised and outlives the call.
             let _ = unsafe { TrackMouseEvent(&mut track) };
-            mouse(id, MouseKind::Move, lparam)
+            mouse(id, MouseKind::Move, wparam, lparam)
         }
-        WM_MOUSELEAVE => mouse(id, MouseKind::Leave, LPARAM(0)),
-        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => mouse(id, MouseKind::Down(MouseButton::Left), lparam),
-        WM_LBUTTONUP => mouse(id, MouseKind::Up(MouseButton::Left), lparam),
-        WM_RBUTTONDOWN => mouse(id, MouseKind::Down(MouseButton::Right), lparam),
-        WM_RBUTTONUP => mouse(id, MouseKind::Up(MouseButton::Right), lparam),
+        WM_MOUSELEAVE => mouse(id, MouseKind::Leave, WPARAM(0), LPARAM(0)),
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => mouse(id, MouseKind::Down(MouseButton::Left), wparam, lparam),
+        WM_LBUTTONUP => mouse(id, MouseKind::Up(MouseButton::Left), wparam, lparam),
+        WM_RBUTTONDOWN => mouse(id, MouseKind::Down(MouseButton::Right), wparam, lparam),
+        WM_RBUTTONUP => mouse(id, MouseKind::Up(MouseButton::Right), wparam, lparam),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let notches = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
             // Wheel messages carry screen coordinates; the surface does not need them.
-            dispatch(Event::Mouse { window: id, kind: MouseKind::Wheel(notches), x: 0, y: 0 });
+            dispatch(Event::Mouse { window: id, kind: MouseKind::Wheel(notches), x: 0, y: 0, mods: Mods::default() });
             LRESULT(0)
         }
         // A key the interface knows is its own. Any other goes on to Windows, which

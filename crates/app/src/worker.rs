@@ -393,18 +393,28 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
 
 fn file_job(request: FsRequest, paths: &Paths) -> Result<FsOutcome, Failure> {
     let done = match request {
-        FsRequest::Recycle { path } => {
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        FsRequest::Recycle { paths: items } => {
             // A refusal of ours, or nothing there, is said as what it is; anything else
             // means the Recycle Bin did not take the item, and so it was not deleted.
+            // The first that will not go stops the rest: what went before it is gone.
             let kept = loftbar_platform::system_folders();
-            return files::recycle(&path, &paths.data, &kept).map(|()| FsOutcome::Recycled { name }).map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => files::explain(&error),
-                _ => Failure::NotRecycled,
-            });
+            let mut names = Vec::with_capacity(items.len());
+            for path in items {
+                files::recycle(&path, &paths.data, &kept).map_err(|error| match error.kind() {
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput => files::explain(&error),
+                    _ => Failure::NotRecycled,
+                })?;
+                names.push(path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+            }
+            return Ok(FsOutcome::Recycled { names });
         }
         FsRequest::Rename { dir, from, to } => files::rename(&dir, &from, &to).map(|()| FsOutcome::Renamed { name: to }),
-        FsRequest::Move { from, to_dir, undo } => files::move_into(&from, &to_dir).map(|to| FsOutcome::Moved { from, to, undo }),
+        // One after another; the first that cannot be moved stops the rest where they are.
+        FsRequest::Move { moves, undo } => moves
+            .into_iter()
+            .map(|(from, to_dir)| files::move_into(&from, &to_dir).map(|to| (from, to)))
+            .collect::<io::Result<Vec<_>>>()
+            .map(|moved| FsOutcome::Moved { moved, undo }),
         FsRequest::MakeDir { dir, name } => files::make_dir(&dir, &name).map(|()| FsOutcome::MadeDir { name }),
         FsRequest::CreatePanelFolder { name } => fs::create_dir_all(&paths.home).and_then(|()| {
             let name = files::free_name(&paths.home, &name);
@@ -518,12 +528,28 @@ mod tests {
         let link = rig.tmp.path().join("link");
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(rig.tmp.path().join("target")).output();
         assert!(made.expect("mklink runs").status.success());
-        assert_eq!(rig.fs(FsRequest::Recycle { path: link.clone() }), Ok(FsOutcome::Recycled { name: "link".into() }));
+        assert_eq!(rig.fs(FsRequest::Recycle { paths: vec![link.clone()] }), Ok(FsOutcome::Recycled { names: vec!["link".into()] }));
         assert!(link.symlink_metadata().is_err() && kept.exists());
-        assert_eq!(rig.fs(FsRequest::Recycle { path: link }), Err(Failure::NotFound));
+        assert_eq!(rig.fs(FsRequest::Recycle { paths: vec![link] }), Err(Failure::NotFound));
         let data = rig.tmp.path().join("data");
         fs::create_dir_all(&data).expect("dirs");
-        assert_eq!(rig.fs(FsRequest::Recycle { path: data }), Err(Failure::Refused), "not the folder the settings live in");
+        assert_eq!(rig.fs(FsRequest::Recycle { paths: vec![data] }), Err(Failure::Refused), "not the folder the settings live in");
+    }
+
+    #[test]
+    fn several_things_are_moved_in_one_go_and_the_first_that_cannot_be_stops_the_rest() {
+        let mut rig = rig("worker-many");
+        let (a, b) = (rig.tmp.file("box/a.txt", ""), rig.tmp.file("box/b.txt", ""));
+        let to = rig.tmp.path().join("to");
+        fs::create_dir_all(&to).expect("dirs");
+        let moved = rig.fs(FsRequest::Move { moves: vec![(a.clone(), to.clone()), (b.clone(), to.clone())], undo: false });
+        assert_eq!(moved, Ok(FsOutcome::Moved { moved: vec![(a, to.join("a.txt")), (b, to.join("b.txt"))], undo: false }));
+        assert!(to.join("a.txt").is_file() && to.join("b.txt").is_file());
+
+        let (gone, c) = (rig.tmp.path().join("box").join("none.txt"), rig.tmp.file("box/c.txt", ""));
+        let stopped = rig.fs(FsRequest::Move { moves: vec![(gone, to.clone()), (c.clone(), to.clone())], undo: false });
+        assert_eq!(stopped, Err(Failure::NotFound));
+        assert!(c.is_file(), "what came after it stays where it was");
     }
 
     #[test]
@@ -537,8 +563,8 @@ mod tests {
         assert_eq!(renamed, Ok(FsOutcome::Renamed { name: "b.txt".into() }));
 
         let (from, to_dir) = (dir.join("b.txt"), dir.join("sub"));
-        let moved = rig.fs(FsRequest::Move { from: from.clone(), to_dir: to_dir.clone(), undo: false });
-        assert_eq!(moved, Ok(FsOutcome::Moved { from, to: to_dir.join("b.txt"), undo: false }));
+        let moved = rig.fs(FsRequest::Move { moves: vec![(from.clone(), to_dir.clone())], undo: false });
+        assert_eq!(moved, Ok(FsOutcome::Moved { moved: vec![(from, to_dir.join("b.txt"))], undo: false }));
     }
 
     #[test]

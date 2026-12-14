@@ -117,8 +117,8 @@ pub struct OpenFolder {
     pub scroll: f32,
     pub rename: Option<Rename>,
     pub ask: Option<Ask>,
-    /// Playing its exit before it goes to the Recycle Bin.
-    pub dying: Option<String>,
+    /// Playing their exit before they go to the Recycle Bin.
+    pub dying: Vec<String>,
     /// Just created, renamed or moved in: highlighted once.
     pub flash: Option<String>,
     /// What is being looked for in this directory and below it.
@@ -131,6 +131,10 @@ pub struct OpenFolder {
     pub(crate) pending_cursor: Option<String>,
     /// Start renaming this entry as soon as it shows up in the listing.
     pub(crate) pending_rename: Option<String>,
+    /// The entries picked out to be dealt with together, by name, in the order picked.
+    pub selected: Vec<String>,
+    /// Where a run of picked entries began: Shift picks from there to the entry clicked.
+    pub(crate) anchor: Option<usize>,
     pub generation: u32,
 }
 
@@ -223,15 +227,17 @@ pub struct Rename {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
-    pub name: String,
+    /// What is to be deleted: one entry, or several picked together.
+    pub names: Vec<String>,
     pub dont_ask: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveOp {
-    /// Directory the item is in now.
+    /// Directory the items are in now.
     pub dir: PathBuf,
-    pub name: String,
+    /// What is being moved: one entry, or several picked together.
+    pub names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -407,9 +413,9 @@ pub struct Toast {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undo {
+    /// Each is where a thing lies now, and the directory it goes back into.
     MoveBack {
-        from: PathBuf,
-        to_dir: PathBuf,
+        moves: Vec<(PathBuf, PathBuf)>,
     },
     Folders(Vec<Folder>),
     Settings(Box<(Look, Behavior)>),
@@ -669,6 +675,8 @@ pub struct Pointer {
     pub at: Point,
     /// The hit area on screen.
     pub rect: Rect,
+    /// The keys held down with the button.
+    pub mods: Mods,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -830,15 +838,15 @@ pub enum FsRequest {
         from: String,
         to: String,
     },
-    /// `undo` marks a move that reverses an earlier one, so it is not announced again.
+    /// Each of `moves` is a thing and the directory it goes into. `undo` marks a move
+    /// that reverses an earlier one, so it is not announced again.
     Move {
-        from: PathBuf,
-        to_dir: PathBuf,
+        moves: Vec<(PathBuf, PathBuf)>,
         undo: bool,
     },
-    /// Move to the Windows Recycle Bin, from where it can be put back.
+    /// Move to the Windows Recycle Bin, from where they can be put back.
     Recycle {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
     },
     MakeDir {
         dir: PathBuf,
@@ -852,11 +860,23 @@ pub enum FsRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FsOutcome {
-    Renamed { name: String },
-    Moved { from: PathBuf, to: PathBuf, undo: bool },
-    Recycled { name: String },
-    MadeDir { name: String },
-    PanelFolderCreated { path: PathBuf },
+    Renamed {
+        name: String,
+    },
+    /// What was moved: from where, and where each ended up.
+    Moved {
+        moved: Vec<(PathBuf, PathBuf)>,
+        undo: bool,
+    },
+    Recycled {
+        names: Vec<String>,
+    },
+    MadeDir {
+        name: String,
+    },
+    PanelFolderCreated {
+        path: PathBuf,
+    },
 }
 
 /// Work for the outside world. The reducer decides; the shell carries out.
