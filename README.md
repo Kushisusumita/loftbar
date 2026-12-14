@@ -40,13 +40,20 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 
 - **A panel that stays out of the way.** Hides by itself, comes out when the pointer rests at the screen
   edge (for how long is yours to set, so reaching for a browser tab does not summon it), and steps aside
-  for full-screen games and presentations. Top, left or right; flush with the edge or floating. Long
-  names are cut short on the panel, and a tooltip says them in full.
+  for full-screen games and presentations, on whichever monitor they run. It can be told to come out
+  only while the desktop is in front. Top, left or right; flush with the edge or floating. Long names
+  are cut short on the panel, and a tooltip says them in full.
 - **Every monitor.** The panel comes out on the monitor whose edge the pointer rests on, and keeps
   off an edge that another monitor lies beyond, so the pointer crosses from screen to screen freely.
 - **Folder windows.** Nested navigation with breadcrumbs, the icons File Explorer shows for your files
   and programs, thumbnails for pictures and videos, rename in place, move, delete into the Windows
-  Recycle Bin, and the Windows Properties window one click away.
+  Recycle Bin, and the Windows Properties window one click away. Pick several entries with Ctrl or
+  Shift and move or delete them together.
+- **Drag and drop, the way Windows does it.** Drag entries out of a folder window to the desktop, into
+  File Explorer or onto any program that takes files. Drop files on a folder of the panel, on a folder
+  in a folder window or on the window itself, and they go there: Windows moves or copies them, with
+  its own Ctrl, Shift and right-button rules and its own undo. Hold files over a folder of the panel
+  for a moment and it opens under them.
 - **Three ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
   themselves one can look at; or a table with the date, kind and size of every entry, whose column
   titles order the folder.
@@ -58,7 +65,7 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
   does: by name, date modified, type, size, date created, extension, attributes or the dimensions of
   pictures, either way round.
 - **Make it yours.** Drag folders along the panel to reorder them, drop a folder (or a file, for the
-  folder it lies in) from File Explorer onto the panel to add it, pick one of nearly two hundred icons
+  folder it lies in) on a free spot of the panel to add it, pick one of nearly two hundred icons
   for any folder or give it a picture of your own (an image, or the icon of a program). The buttons of
   a folder window, the counts on the panel and the notifications can each be put away.
 - **Looks like Windows.** The default theme follows the Windows accent colour, dark or light mode and
