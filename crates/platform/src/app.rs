@@ -15,7 +15,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowExW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowExW,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, KillTimer, MSG, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_TIMER, WNDCLASSEXW,
 };
@@ -130,6 +130,8 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
     static DRAINING: Cell<bool> = const { Cell::new(false) };
     static MAIN: Cell<isize> = const { Cell::new(0) };
+    /// The loop was ended by someone who will not wait for work to be seen through.
+    static AT_ONCE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Hands an event to the application. Window procedures re-enter: a handler that moves a
@@ -178,10 +180,24 @@ pub fn cancel_timer(id: u32) {
     let _ = unsafe { KillTimer(Some(main_window()), id as usize) };
 }
 
-/// Ends the message loop.
+/// Ends the message loop. If Windows is still moving or copying what was dropped on
+/// the program, [`run`] returns only when that is done: the windows are gone at once,
+/// the process stays for as long as the work does.
 pub fn quit() {
     // SAFETY: no preconditions; posts WM_QUIT to this thread.
     unsafe { PostQuitMessage(0) };
+}
+
+/// Ends the message loop and waits for nothing: for when Windows itself, or whoever
+/// removes the program, says that it is time to go.
+pub fn quit_at_once() {
+    AT_ONCE.set(true);
+    quit();
+}
+
+/// The loop of this thread has been told to end without waiting for anything.
+pub(crate) fn leaving_at_once() -> bool {
+    AT_ONCE.get()
 }
 
 /// Lets another thread wake the message loop.
@@ -379,6 +395,16 @@ pub fn run(setup: impl FnOnce() -> Result<Handler>) -> Result<()> {
     // SAFETY: removing the hook installed above; a null handle is refused harmlessly.
     let _ = unsafe { UnhookWinEvent(watch) };
     uninstall();
+    // The application and its windows are gone, and with this one the last thing another
+    // start of the program could take for a running panel.
+    MAIN.set(0);
+    // SAFETY: a window of this thread, made above and not used again.
+    let _ = unsafe { DestroyWindow(main) };
+    // What the shell was handed is seen through before COM goes too, unless whoever
+    // ended the loop cannot wait.
+    if !leaving_at_once() {
+        crate::handed::see_through();
+    }
     Ok(())
 }
 

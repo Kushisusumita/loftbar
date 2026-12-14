@@ -43,6 +43,7 @@ const SYSTEM_TIMER: u32 = 101;
 const SENSOR_TIMER: u32 = 102;
 const SCREEN_TIMER: u32 = 103;
 const DROP_TIMER: u32 = 104;
+const RESTART_TIMER: u32 = 105;
 /// A program that came to the front may fill its monitor only a moment later: it is
 /// looked at again after each of these waits.
 const SCREEN_SETTLE_MS: [u32; 3] = [600, 2000, 5000];
@@ -56,6 +57,19 @@ const SYSTEM_SETTLE_MS: u32 = 200;
 
 const WEBSITE: &str = "https://github.com/Kushisusumita/loftbar";
 const EXPORT_NAME: &str = "loftbar-settings.toml";
+
+/// How often a new version that waits for Windows to finish a copy looks again.
+const RESTART_RETRY_MS: u32 = 2000;
+
+/// How the program leaves.
+#[derive(Clone, Copy)]
+enum Leave {
+    /// Now, whatever is going on.
+    AtOnce,
+    /// With its windows gone now, and the process once Windows has finished moving
+    /// or copying what was dropped on a folder.
+    WhenWorkIsDone,
+}
 
 /// How long after dragged files left a window, or were let go on it, the program looks
 /// at whether the user is with it at all.
@@ -334,6 +348,15 @@ impl Shell {
                     self.send(Msg::Deactivated);
                 }
             }
+            // The copy the new version waited for may be over: the reducer decides again
+            // whether this is a moment that interrupts nothing.
+            Event::Timer(RESTART_TIMER) => {
+                if loftbar_platform::shell_at_work() {
+                    loftbar_platform::set_timer(RESTART_TIMER, RESTART_RETRY_MS);
+                } else {
+                    self.send(Msg::UpdateInstalled);
+                }
+            }
             Event::Timer(code) => {
                 if let Some(id) = timer_id(code) {
                     self.send(Msg::Timer(id));
@@ -381,7 +404,9 @@ impl Shell {
             Event::Dropped(paths) => self.worker.send(Job::Dropped(paths)),
             Event::DragEnded => self.send(Msg::DragEnded),
             Event::SystemChanged => loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS),
-            Event::Quit => self.quit(),
+            // Windows is ending the session, or whoever removes the program asks it to
+            // go: neither waits.
+            Event::Quit => self.quit(Leave::AtOnce),
         }
         self.present();
     }
@@ -649,13 +674,21 @@ impl Shell {
                 Some(manifest) => self.worker.send(Job::InstallUpdate(manifest)),
                 None => self.inbox.push_back(Msg::UpdateFound(None)),
             },
-            Effect::Restart => self.restart(),
+            Effect::Restart => {
+                // Windows is still moving or copying what was dropped on a folder: the
+                // new version takes over when that is done, not in the middle of it.
+                if loftbar_platform::shell_at_work() {
+                    loftbar_platform::set_timer(RESTART_TIMER, RESTART_RETRY_MS);
+                } else {
+                    self.restart();
+                }
+            }
             Effect::OpenWebsite => {
                 if let Err(error) = loftbar_platform::open_url(WEBSITE) {
                     self.notice(t.err_open, &error.to_string());
                 }
             }
-            Effect::Quit => self.quit(),
+            Effect::Quit => self.quit(Leave::WhenWorkIsDone),
         }
     }
 
@@ -851,18 +884,28 @@ impl Shell {
             next.spawn()
         });
         match started {
-            Ok(_) => self.quit(),
+            Ok(_) => self.quit(Leave::WhenWorkIsDone),
             // The update is on disk all the same; it takes over at the next start.
             Err(error) => log::error(&format!("the new version could not be started: {error}")),
         }
     }
 
-    /// Writes the settings, lets the worker finish, and ends the loop.
-    fn quit(&mut self) {
+    /// Writes the settings, lets the worker finish, and ends the loop. The panel is
+    /// gone at once either way; a process that may wait stays until Windows is done
+    /// with what was dropped on a folder, so that a copy is not cut short.
+    fn quit(&mut self, leave: Leave) {
         self.worker.send(Job::Save(self.state.config().to_toml()));
         self.worker.finish();
         self.appbar.release();
-        loftbar_platform::quit();
+        match leave {
+            Leave::AtOnce => loftbar_platform::quit_at_once(),
+            Leave::WhenWorkIsDone => {
+                if loftbar_platform::shell_at_work() {
+                    log::note("leaving once Windows is done with what was dropped on a folder");
+                }
+                loftbar_platform::quit();
+            }
+        }
     }
 }
 
@@ -884,7 +927,7 @@ mod tests {
     fn timer_codes_round_trip_and_stay_clear_of_the_shell_timers() {
         for id in TIMERS {
             assert_eq!(timer_id(timer_code(id)), Some(id));
-            assert!(![SAVE_TIMER, SYSTEM_TIMER, SENSOR_TIMER, SCREEN_TIMER, DROP_TIMER].contains(&timer_code(id)));
+            assert!(![SAVE_TIMER, SYSTEM_TIMER, SENSOR_TIMER, SCREEN_TIMER, DROP_TIMER, RESTART_TIMER].contains(&timer_code(id)));
         }
         assert_eq!(timer_id(SAVE_TIMER), None);
     }
