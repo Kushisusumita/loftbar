@@ -52,8 +52,8 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 - **Drag and drop, the way Windows does it.** Drag entries out of a folder window to the desktop, into
   File Explorer or onto any program that takes files. Drop files on a folder of the panel, on a folder
   in a folder window or on the window itself, and they go there: Windows moves or copies them, with
-  its own Ctrl, Shift and right-button rules and its own undo. Hold files over a folder of the panel
-  for a moment and it opens under them.
+  its own Ctrl, Shift and right-button rules. A copy that is still under way is seen through when the
+  program is closed. Hold files over a folder of the panel for a moment and it opens under them.
 - **Three ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
   themselves one can look at; or a table with the date, kind and size of every entry, whose column
   titles order the folder.
