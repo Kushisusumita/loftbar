@@ -14,12 +14,12 @@ use std::rc::Rc;
 
 use loftbar_core::scene::{DropInto, Scene};
 use loftbar_core::target::Target;
-use windows::Win32::Foundation::{HWND, POINT, POINTL};
+use windows::Win32::Foundation::{HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
-    RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
+    ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{
@@ -78,7 +78,16 @@ fn files_format() -> FORMATETC {
 
 fn carries_files(data: &IDataObject) -> bool {
     // SAFETY: the format description is a local that outlives the call.
-    unsafe { data.QueryGetData(&files_format()) }.is_ok()
+    let answer = unsafe { data.QueryGetData(&files_format()) };
+    // Yes is said one way only. Some sources say no with a code that is not an error.
+    answer == S_OK
+}
+
+/// What is said of files that are let go to be put on the panel: they stay where they
+/// are, which is a link, or a copy for a source that allows no links. Never a move: a
+/// source told that its files were moved may take them away.
+fn kept(allowed: DROPEFFECT) -> DROPEFFECT {
+    [DROPEFFECT_LINK, DROPEFFECT_COPY].into_iter().find(|effect| allowed.0 & effect.0 != 0).unwrap_or(DROPEFFECT_NONE)
 }
 
 /// The paths in a drop. Whatever cannot be read is left out.
@@ -223,7 +232,7 @@ fn answer(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROP
                 Err(_) => DROPEFFECT_NONE,
             }
         }
-        Some((DropInto::Panel, _)) => DROPEFFECT_LINK,
+        Some((DropInto::Panel, _)) => kept(allowed),
         _ => DROPEFFECT_NONE,
     }
 }
@@ -338,8 +347,11 @@ impl IDropTarget_Impl for Taker_Impl {
                 }
             }
             (Some(Over { into: DropInto::Panel, .. }), Some(data)) => {
-                exchange(effect, |_| DROPEFFECT_LINK);
-                dispatch(Event::Dropped(dropped_paths(data)));
+                let kept = kept(allowed);
+                exchange(effect, |_| kept);
+                if kept != DROPEFFECT_NONE {
+                    dispatch(Event::Dropped(dropped_paths(data)));
+                }
             }
             _ => exchange(effect, |_| DROPEFFECT_NONE),
         }
@@ -394,7 +406,7 @@ mod tests {
     use loftbar_core::scene::DropSpot;
     use std::mem::ManuallyDrop;
 
-    use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_OK};
+    use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_FALSE};
     use windows::Win32::System::Com::{
         CoTaskMemAlloc, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_FILE,
     };
@@ -419,7 +431,10 @@ mod tests {
     /// The source of a drag that says it carries a list of files and, asked for it,
     /// hands over the name of one file instead: a kind of answer nobody asked for.
     #[implement(IDataObject)]
-    struct Liar;
+    struct Liar {
+        /// What it says when asked whether it carries a list of files.
+        says: HRESULT,
+    }
 
     impl IDataObject_Impl for Liar_Impl {
         fn GetData(&self, _: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
@@ -442,7 +457,7 @@ mod tests {
         }
 
         fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
-            S_OK
+            self.says
         }
 
         fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
@@ -473,9 +488,24 @@ mod tests {
     #[test]
     fn what_a_source_hands_over_in_place_of_a_list_of_files_is_not_read_as_one() {
         let _com = com_apartment();
-        let data: IDataObject = Liar.into();
+        let data: IDataObject = Liar { says: S_OK }.into();
         assert!(carries_files(&data), "it says it carries files");
         assert!(dropped_paths(&data).is_empty(), "what it hands over is not a list of them");
+    }
+
+    #[test]
+    fn a_source_that_says_no_without_an_error_carries_no_files() {
+        let _com = com_apartment();
+        let data: IDataObject = Liar { says: S_FALSE }.into();
+        assert!(!carries_files(&data));
+    }
+
+    #[test]
+    fn files_put_on_the_panel_are_never_said_to_be_moved() {
+        assert_eq!(kept(DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK), DROPEFFECT_LINK);
+        assert_eq!(kept(DROPEFFECT_COPY | DROPEFFECT_MOVE), DROPEFFECT_COPY, "a source that allows no links");
+        assert_eq!(kept(DROPEFFECT_MOVE), DROPEFFECT_NONE, "moved, the source might take the files away");
+        assert_eq!(kept(DROPEFFECT_NONE), DROPEFFECT_NONE);
     }
 
     #[test]
@@ -638,6 +668,20 @@ mod tests {
             taker.DragLeave().expect("left");
         }
         assert!(heard.borrow().is_empty(), "the application hears nothing of it");
+
+        // A source that lets its files only be moved cannot have them put on the panel:
+        // nothing is taken, and the application is handed nothing.
+        // SAFETY: as above.
+        unsafe {
+            let mut effect = DROPEFFECT_MOVE;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_NONE);
+            let mut effect = DROPEFFECT_MOVE;
+            taker.Drop(&data, let_go, at(10), &mut effect).expect("dropped");
+            assert_eq!(effect, DROPEFFECT_NONE);
+        }
+        assert_eq!(heard.borrow().join(", "), "over Some(Panel), left");
+        heard.borrow_mut().clear();
 
         // A drag whose source died over the window never says that it left. The next
         // one is heard afresh, and what the first left behind is let go of.
