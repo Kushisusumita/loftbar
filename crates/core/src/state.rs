@@ -665,6 +665,13 @@ impl AppState {
         if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip }
     }
 
+    /// Whether files can be let go on the program's windows and carried out of them
+    /// now. Not while a question waits for its answer: what it asks about must not
+    /// change under it.
+    pub fn takes_drops(&self) -> bool {
+        self.confirm.is_none()
+    }
+
     /// Whether `dir` could take in what the program is carrying out: not what is carried
     /// itself, nothing inside it, and not the place all of it already lies in. What comes
     /// from elsewhere is for Windows to judge.

@@ -269,7 +269,8 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     b.hit(Target::Flyout, whole, None);
     // Files let go on the window go into the directory it shows; over a folder in it,
     // into that folder. Not while something else is being settled in the window.
-    let takes_files = matches!(open.listing, Listing::Ready(_)) && open.ask.is_none() && open.rename.is_none() && s.moving.is_none();
+    let quiet = open.ask.is_none() && open.rename.is_none() && s.moving.is_none() && s.takes_drops();
+    let takes_files = matches!(open.listing, Listing::Ready(_)) && quiet;
     if let Some(dir) = s.open_dir().filter(|dir| takes_files && s.takes(dir)) {
         b.drop_spot(&Target::Flyout, whole, None, DropInto::Dir(dir));
     }
@@ -499,7 +500,7 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
     let carried = s.moving.as_ref();
     // Nothing else is being settled in the window: entries can be carried off and
     // folders can take files in.
-    let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none();
+    let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none() && s.takes_drops();
 
     let kind = tiling(s, open);
     let pitch = l.pitch;
@@ -599,7 +600,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         }
         // A folder takes in the files that are let go over it, unless it is among them.
         let path = dir.join(&entry.name);
-        if entry.is_dir() && settled && s.takes(&path) {
+        // Nor one that is on its way to the Recycle Bin: its tile is still there, fading.
+        if entry.is_dir() && settled && !open.dying.contains(&entry.name) && s.takes(&path) {
             b.drop_spot(&target, rect, Some(clip), DropInto::Dir(path));
         }
         if s.dropping_on(Surface::Flyout) == Some(&target) {

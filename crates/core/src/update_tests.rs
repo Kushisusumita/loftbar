@@ -2543,6 +2543,30 @@ fn a_folder_that_is_carried_does_not_go_into_what_lies_inside_it() {
 }
 
 #[test]
+fn nothing_is_dropped_or_carried_while_a_question_waits_for_its_answer() {
+    let mut app = App::new();
+    app.open_with(GAMES, vec![dir("Сейвы"), file("Ярлык.lnk")]);
+    app.files_arrive();
+    assert!(!app.panel_spots().is_empty() && !app.flyout_spots().is_empty());
+
+    // Whether to delete the folder "Работа" from the disk is being asked.
+    app.s.confirm = Some(Confirm::DeleteFolder(WORK));
+    assert!(app.panel_spots().is_empty(), "a file dropped into it now would go to the Recycle Bin with it");
+    assert!(app.flyout_spots().is_empty());
+    assert!(app.pick_up("Ярлык.lnk").is_empty(), "and nothing is picked up");
+    let scene = view::flyout::build(&app.s, &MonoMeasure).expect("a folder is open").scene;
+    assert!(!scene.hits.iter().any(|hit| hit.grab));
+}
+
+#[test]
+fn a_folder_on_its_way_to_the_recycle_bin_takes_nothing_in() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.s.open.as_mut().expect("a folder is open").dying.push("Архив".into());
+    assert_eq!(app.flyout_spots(), vec![(Target::Flyout, into("C:\\Работа"))], "its tile is still there, fading");
+}
+
+#[test]
 fn the_mark_of_the_open_folder_is_one_thing_that_travels() {
     let mut app = App::new();
     let mark = |app: &App| {

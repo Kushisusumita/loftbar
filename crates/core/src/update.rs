@@ -1220,8 +1220,14 @@ impl Cx<'_> {
     fn carry_out(&mut self, name: &str) {
         let Some(dir) = self.s.open_dir() else { return };
         let names = self.meant(name);
+        let asked = !self.s.takes_drops();
         let Some(open) = self.s.open.as_mut() else { return };
-        if open.rename.is_some() || open.ask.is_some() || self.s.moving.is_some() || names.iter().any(|name| open.dying.contains(name)) {
+        if asked
+            || open.rename.is_some()
+            || open.ask.is_some()
+            || self.s.moving.is_some()
+            || names.iter().any(|name| open.dying.contains(name))
+        {
             return;
         }
         if !open.selected.iter().any(|picked| picked == name) {
