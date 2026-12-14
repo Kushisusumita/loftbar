@@ -417,6 +417,10 @@ pub struct Behavior {
     pub thumbnails: bool,
     /// How many columns the wall of pictures is laid in. Ctrl with the wheel changes it.
     pub mosaic_columns: MosaicColumns,
+    /// Entries that Windows marks as hidden are shown too, paler than the others.
+    pub show_hidden: bool,
+    /// The names of files are shown with what comes after their last dot.
+    pub extensions: bool,
     pub sort: SortBy,
     /// Largest, newest or last in the alphabet first.
     pub sort_desc: bool,
@@ -461,6 +465,8 @@ impl Default for Behavior {
             name_limit: NameLimit::new(24),
             thumbnails: true,
             mosaic_columns: MosaicColumns::new(5),
+            show_hidden: false,
+            extensions: true,
             sort: SortBy::default(),
             sort_desc: false,
         }

@@ -241,6 +241,19 @@ impl Entry {
         }
     }
 
+    /// Windows marks the entry as hidden.
+    pub fn is_hidden(&self) -> bool {
+        self.attributes & 0x2 != 0
+    }
+
+    /// The name as a folder window writes it. Without `extensions` a file is named by
+    /// what stands before its last dot, as in File Explorer; a name that is nothing but
+    /// an extension stays whole, and so does every folder's.
+    pub fn shown(&self, extensions: bool) -> &str {
+        let (stem, _) = split_ext(self.leaf());
+        if extensions || self.is_dir() || stem.is_empty() { self.label() } else { stem }
+    }
+
     /// The name as shown: shortcuts lose their extension, as they do in Explorer.
     pub fn label(&self) -> &str {
         let leaf = self.leaf();

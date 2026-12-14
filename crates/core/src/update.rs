@@ -751,6 +751,8 @@ impl Cx<'_> {
                     (None, None) => {}
                 }
             }
+            // As in File Explorer: hidden entries come into view, or go out of it.
+            Key::Char('h') if only(true, false, false) => self.show_hidden(!self.s.behavior.show_hidden),
             Key::Char('a') if only(true, false, false) => self.with_open(|open| {
                 open.selected = open.shown().iter().map(|entry| entry.name.clone()).collect();
             }),
@@ -831,7 +833,9 @@ impl Cx<'_> {
     /// Typing a character goes to the next entry whose name begins with it.
     fn jump_to(&mut self, typed: char) {
         let Some(open) = &self.s.open else { return };
-        let begins = |entry: &Entry| entry.label().chars().next().is_some_and(|first| first.to_lowercase().eq(typed.to_lowercase()));
+        let extensions = self.s.behavior.extensions;
+        let begins =
+            |entry: &Entry| entry.shown(extensions).chars().next().is_some_and(|first| first.to_lowercase().eq(typed.to_lowercase()));
         let count = open.shown().len();
         let from = open.cursor.map_or(0, |at| at + 1);
         let hit = (0..count).map(|step| (from + step) % count).find(|at| begins(&open.shown()[*at]));
@@ -2201,6 +2205,18 @@ impl Cx<'_> {
         self.s.settings_scroll = 0.0;
     }
 
+    /// Hidden entries are shown, or put out of sight again. What is on show and what the
+    /// folders of the panel are counted to hold were read by the other rule: both are
+    /// read anew, and so is a search under way.
+    fn show_hidden(&mut self, shown: bool) {
+        self.flip_behavior(|b| b.show_hidden = shown);
+        self.refresh();
+        self.count_all();
+        if self.s.open.as_ref().is_some_and(OpenFolder::searched) {
+            self.search_now();
+        }
+    }
+
     fn flip_behavior(&mut self, change: impl FnOnce(&mut Behavior)) {
         change(&mut self.s.behavior);
         self.s.strip_scroll = 0.0;
@@ -2249,6 +2265,8 @@ impl Cx<'_> {
             SwitchKey::DragReorder => self.flip_behavior(|b| b.drag_reorder = !b.drag_reorder),
             SwitchKey::Tooltips => self.flip_behavior(|b| b.tooltips = !b.tooltips),
             SwitchKey::Shorten => self.flip_behavior(|b| b.shorten = !b.shorten),
+            SwitchKey::Hidden => self.show_hidden(!self.s.behavior.show_hidden),
+            SwitchKey::Extensions => self.flip_behavior(|b| b.extensions = !b.extensions),
             SwitchKey::Thumbnails => {
                 self.flip_behavior(|b| b.thumbnails = !b.thumbnails);
                 // A wall of pictures is laid by them; without them it is laid plainly.

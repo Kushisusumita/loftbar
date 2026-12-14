@@ -34,11 +34,14 @@ pub enum Job {
         dir: PathBuf,
         by: SortBy,
         descending: bool,
+        /// Hidden entries are shown too.
+        hidden: bool,
     },
     /// Look below `dir` for names holding `query`; the search before it is given up.
     Search {
         dir: PathBuf,
         query: String,
+        hidden: bool,
     },
     StopSearch,
     /// Read the width and height of pictures below `dir` from the heads of their files:
@@ -54,6 +57,8 @@ pub enum Job {
         dir: PathBuf,
         known: Option<DirId>,
         again: bool,
+        /// Hidden entries are counted too.
+        hidden: bool,
     },
     Fs(FsRequest),
     /// Take a picture file the user chose in among their own.
@@ -206,7 +211,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<
 pub struct Worker {
     files: Option<Sender<Job>>,
     icons: Arc<IconQueue>,
-    searches: Option<Sender<(u64, PathBuf, String)>>,
+    searches: Option<Sender<(u64, PathBuf, String, bool)>>,
     /// The number of the search last asked for. One that finds a later number here
     /// has been given up, and stops.
     search_turn: Arc<AtomicU64>,
@@ -262,13 +267,13 @@ impl Worker {
             })
             .collect();
 
-        let (searches, search_jobs) = channel::<(u64, PathBuf, String)>();
+        let (searches, search_jobs) = channel::<(u64, PathBuf, String, bool)>();
         let search_turn = Arc::new(AtomicU64::new(0));
         let (report, latest) = (reporter.clone(), search_turn.clone());
         let search_thread = spawn("loftbar-search", move || {
-            for (turn, dir, query) in search_jobs {
+            for (turn, dir, query, hidden) in search_jobs {
                 let given_up = || latest.load(Ordering::SeqCst) != turn;
-                if let Some(entries) = files::search(&dir, &query, &given_up) {
+                if let Some(entries) = files::search(&dir, &query, hidden, &given_up) {
                     report.send(Done::Found { dir, query, entries });
                 }
             }
@@ -287,9 +292,9 @@ impl Worker {
                     self.reporter.send(Done::IconSkipped(given_up.key));
                 }
             }
-            Job::Search { dir, query } => {
+            Job::Search { dir, query, hidden } => {
                 let turn = self.search_turn.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = self.searches.as_ref().map(|searches| searches.send((turn, dir, query)));
+                let _ = self.searches.as_ref().map(|searches| searches.send((turn, dir, query, hidden)));
             }
             Job::StopSearch => {
                 self.search_turn.fetch_add(1, Ordering::SeqCst);
@@ -366,7 +371,7 @@ impl Drop for Worker {
 
 fn run(job: Job, paths: &Paths) -> Option<Done> {
     match job {
-        Job::List { dir, by, descending } => Some(match files::list(&dir, files::LIST_LIMIT, by, descending) {
+        Job::List { dir, by, descending, hidden } => Some(match files::list(&dir, files::LIST_LIMIT, by, descending, hidden) {
             Ok((entries, total)) => Done::Listed { dir, result: Ok(entries), total },
             Err(error) => Done::Listed { dir, result: Err(files::explain(&error)), total: 0 },
         }),
@@ -374,7 +379,7 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
             let sizes = files::picture_sizes(&dir, wanted);
             Some(Done::Sized { dir, sizes })
         }
-        Job::Count { tab, dir, known, again } => Some(match files::look(&dir) {
+        Job::Count { tab, dir, known, again, hidden } => Some(match files::look(&dir, hidden) {
             found @ Found::Holds(_) => Done::Counted { tab, found, id: loftbar_platform::dir_id(&dir), again },
             found => match known.and_then(|id| files::moved_to(&dir, id)) {
                 Some(to) => Done::Moved { from: dir, to },
@@ -491,7 +496,7 @@ mod tests {
     }
 
     fn list(dir: &Path) -> Job {
-        Job::List { dir: dir.to_owned(), by: SortBy::Name, descending: false }
+        Job::List { dir: dir.to_owned(), by: SortBy::Name, descending: false, hidden: false }
     }
 
     fn new_panel_folder() -> FsRequest {
@@ -511,7 +516,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         let id = loftbar_platform::dir_id(&dir);
-        let count = |tab, dir: &Path, known, again| Job::Count { tab: TabId(tab), dir: dir.to_owned(), known, again };
+        let count = |tab, dir: &Path, known, again| Job::Count { tab: TabId(tab), dir: dir.to_owned(), known, again, hidden: false };
         assert_eq!(rig.ask(count(3, &dir, None, false)), Done::Counted { tab: TabId(3), found: Found::Holds(1), id, again: false });
         let gone = rig.tmp.path().join("gone");
         assert_eq!(rig.ask(count(4, &gone, None, true)), Done::Counted { tab: TabId(4), found: Found::Gone, id: None, again: true });
@@ -665,7 +670,7 @@ mod tests {
         rig.tmp.file("box/deep/down/Отчёт.docx", "");
         rig.tmp.file("box/notes.txt", "");
         let dir = rig.tmp.path().join("box");
-        match rig.ask(Job::Search { dir: dir.clone(), query: "отч".into() }) {
+        match rig.ask(Job::Search { dir: dir.clone(), query: "отч".into(), hidden: false }) {
             Done::Found { dir: searched, query, entries } => {
                 assert_eq!((searched, query.as_str()), (dir, "отч"));
                 assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["deep\\down\\Отчёт.docx"]);
@@ -680,8 +685,8 @@ mod tests {
         rig.tmp.file("box/a.txt", "");
         let dir = rig.tmp.path().join("box");
         // The first is overtaken by the second before the thread can have finished both.
-        rig.worker.send(Job::Search { dir: dir.clone(), query: "zzz".into() });
-        rig.worker.send(Job::Search { dir: dir.clone(), query: "a".into() });
+        rig.worker.send(Job::Search { dir: dir.clone(), query: "zzz".into(), hidden: false });
+        rig.worker.send(Job::Search { dir: dir.clone(), query: "a".into(), hidden: false });
         let mut answers = Vec::new();
         while let Ok(()) = rig.ticks.recv_timeout(Duration::from_millis(600)) {
             answers.extend(rig.worker.results());

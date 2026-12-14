@@ -3599,3 +3599,72 @@ fn a_picture_in_a_wall_says_its_name_under_the_pointer() {
     let name = scene.nodes.iter().find(|node| matches!(&node.paint, Paint::Text { text, .. } if text == "p00001.png")).expect("its name");
     assert_eq!(name.hover, Some((target, HoverKind::Highlight)), "shown only while the pointer is on the picture");
 }
+
+// ── Hidden entries and the endings of names ─────────────────────────────────────
+
+#[test]
+fn ctrl_h_brings_hidden_entries_into_view_and_everything_is_read_anew() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let effects = app.key_with(Key::Char('h'), CTRL);
+    assert!(app.s.behavior.show_hidden && app.saved());
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "what is on show was read by the other rule");
+    let counted = effects.iter().filter(|effect| matches!(effect, Effect::CountDir { .. })).count();
+    assert_eq!(counted, 3, "and so was what every folder of the panel is said to hold");
+
+    app.key_with(Key::Char('h'), CTRL);
+    assert!(!app.s.behavior.show_hidden, "pressed again, they go out of sight");
+    assert!(!app.s.config().behavior.show_hidden);
+}
+
+#[test]
+fn the_switch_for_hidden_entries_does_what_the_keys_do() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Behavior));
+    let effects = app.click(Target::Switch(SwitchKey::Hidden));
+    assert!(app.s.behavior.show_hidden);
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::CountDir { .. })));
+}
+
+#[test]
+fn an_entry_that_windows_hides_is_shown_paler_than_the_others() {
+    let mut app = App::new();
+    let hidden = Entry { attributes: 0x2, ..file("тайна.txt") };
+    app.open_with(WORK, vec![hidden, file("явь.txt")]);
+    let scene = view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene;
+    let opacity = |name: &str| {
+        let text = |node: &&crate::scene::Node| matches!(&node.paint, Paint::Text { text, .. } if text == name);
+        scene.nodes.iter().find(text).unwrap_or_else(|| panic!("{name} is shown")).opacity
+    };
+    assert!(opacity("тайна.txt") < 0.7 && opacity("явь.txt") == 1.0);
+}
+
+#[test]
+fn files_can_be_named_without_what_comes_after_the_last_dot() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![dir("Архив.2024"), file("Отчёт.docx"), file(".gitignore"), file("Steam.lnk")]);
+    let texts = |app: &App| view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene.texts().join("|");
+    assert!(texts(&app).contains("Отчёт.docx"));
+
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::Behavior));
+    app.click(Target::Switch(SwitchKey::Extensions));
+    assert!(!app.s.behavior.extensions && app.saved());
+    app.send(Msg::Dismiss);
+    app.open_with(WORK, vec![dir("Архив.2024"), file("Отчёт.docx"), file(".gitignore"), file("Steam.lnk")]);
+    let shown = texts(&app);
+    assert!(shown.contains("Отчёт") && !shown.contains("Отчёт.docx"), "{shown}");
+    assert!(shown.contains("Архив.2024"), "a folder's name is all name: {shown}");
+    assert!(shown.contains(".gitignore"), "and so is a name that is nothing but an ending: {shown}");
+    assert!(shown.contains("Steam") && !shown.contains("Steam.lnk"));
+}
+
+#[test]
+fn the_rename_field_holds_the_whole_name_even_where_endings_are_not_shown() {
+    let mut app = App::new();
+    app.s.behavior.extensions = false;
+    app.open_with(WORK, work_files());
+    app.item_menu("Отчёт.docx", "Переименовать");
+    assert_eq!(app.open().rename.as_ref().map(|r| r.value.as_str()), Some("Отчёт.docx"), "what a file is, is not changed blindly");
+}

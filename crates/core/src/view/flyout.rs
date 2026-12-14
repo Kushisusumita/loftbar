@@ -23,6 +23,8 @@ const MIN_COLUMN: f32 = 92.0;
 const TILE_GAP: f32 = 4.0;
 /// How strongly the accent shows under an entry that is picked out.
 const PICKED: f32 = 0.3;
+/// How much of an entry that Windows hides is left to see.
+const HIDDEN: f32 = 0.55;
 const TILE_H: f32 = 74.0;
 /// What a search found says, on a line more, where it lies.
 const FOUND_TILE_H: f32 = 90.0;
@@ -680,7 +682,8 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
         // While something is being moved, only folders other than itself can be entered.
         let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
         let enabled = carried.is_none() || (entry.is_dir() && !itself);
-        let fade = if enabled { 1.0 } else { 0.4 };
+        // What Windows hides is shown paler, as File Explorer shows it.
+        let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
         let path = dir.join(&entry.name);
         let icon = s.icon_of(&dir, entry, folder.icon);
         let renamed = open.rename.as_ref().filter(|r| r.name == entry.name);
@@ -708,7 +711,13 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
             (drawn.opacity, drawn.hover) = (fade, lifts.then(|| (target.clone(), HoverKind::Lift)));
             if renamed.is_none() {
                 let caption = Rect::new(rect.x + 6.0, top + side + 6.0, rect.w - 12.0, SMALL.line());
-                let name = Paint::Text { text: entry.label().to_owned(), style: SMALL, color: pal.fg, align: HAlign::Center, wrap: false };
+                let name = Paint::Text {
+                    text: entry.shown(s.behavior.extensions).to_owned(),
+                    style: SMALL,
+                    color: pal.fg,
+                    align: HAlign::Center,
+                    wrap: false,
+                };
                 b.part(&target, caption, name).opacity = fade;
             }
         }
@@ -761,8 +770,13 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
             if strip.y > rect.y + 4.0 {
                 let shows = Some((target.clone(), HoverKind::Highlight));
                 b.part(&target, strip, Paint::Fill { color: Rgba::BLACK.alpha(0.62), radius: 6.0 }).hover = shows.clone();
-                let words =
-                    Paint::Text { text: entry.label().to_owned(), style: SMALL, color: Rgba::WHITE, align: HAlign::Center, wrap: false };
+                let words = Paint::Text {
+                    text: entry.shown(s.behavior.extensions).to_owned(),
+                    style: SMALL,
+                    color: Rgba::WHITE,
+                    align: HAlign::Center,
+                    wrap: false,
+                };
                 let line = Rect::new(strip.x + 6.0, strip.y + ((strip.h - SMALL.line()) / 2.0).round(), strip.w - 12.0, SMALL.line());
                 b.part(&target, line, words).hover = shows;
             }
@@ -888,7 +902,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         // While something is being moved, only folders other than itself can be entered.
         let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
         let enabled = carried.is_none() || (entry.is_dir() && !itself);
-        let fade = if enabled { 1.0 } else { 0.4 };
+        // What Windows hides is shown paler, as File Explorer shows it.
+        let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
         if open.selected.contains(&entry.name) {
             // Picked out: the accent lies under it, whatever the pointer does.
             b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
@@ -920,9 +935,9 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         }
         // In a table what a search found is named with the folders it lies in.
         let name = if kind.lines && !entry.below().is_empty() {
-            format!("{}\\{}", entry.below(), entry.label())
+            format!("{}\\{}", entry.below(), entry.shown(s.behavior.extensions))
         } else {
-            entry.label().to_owned()
+            entry.shown(s.behavior.extensions).to_owned()
         };
         b.part(&target, caption, Paint::Text { text: name, style: SMALL, color: pal.fg, align, wrap: false }).opacity = fade;
         if let Some(at) = &cells {
