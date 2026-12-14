@@ -2521,6 +2521,18 @@ fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is
 }
 
 #[test]
+fn the_panel_can_be_told_to_keep_to_the_desktop_and_that_is_kept() {
+    let mut app = App::new();
+    app.click(Target::Gear);
+    assert!(!app.s.behavior.desktop_only);
+    app.click(Target::Switch(SwitchKey::DesktopOnly));
+    assert!(app.s.behavior.desktop_only && app.saved());
+    let kept = Config::from_toml(&app.s.config().to_toml()).expect("what is saved is read again");
+    assert!(kept.behavior.desktop_only);
+    assert!(!Config::from_toml("").expect("an old file").behavior.desktop_only, "a file from before the switch leaves it off");
+}
+
+#[test]
 fn minding_the_monitors_can_be_switched_off() {
     let mut app = App::new();
     app.click(Target::Gear);

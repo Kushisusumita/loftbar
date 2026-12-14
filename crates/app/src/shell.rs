@@ -190,6 +190,8 @@ pub struct Shell {
     held_back_by: Option<isize>,
     /// The monitors, by id, that a full-screen program has to itself.
     taken: Vec<isize>,
+    /// The panel is asked to keep to the desktop, and a program is in front.
+    off_desktop: bool,
     /// How many of the looks after a change of program are still to come.
     screen_looks: usize,
     edit: EditField,
@@ -240,6 +242,7 @@ impl Shell {
             poke_panel: false,
             held_back_by: None,
             taken: Vec::new(),
+            off_desktop: false,
             screen_looks: 0,
             edit: EditField::new()?,
             appbar: AppBar::new(&panel),
@@ -291,7 +294,7 @@ impl Shell {
                     self.send(Msg::Deactivated);
                 }
                 // Another program in front may be one that fills a monitor, now or in a
-                // moment.
+                // moment, or the first one that is not the desktop.
                 self.look_at_screens();
                 self.screen_looks = SCREEN_SETTLE_MS.len();
                 loftbar_platform::set_timer(SCREEN_TIMER, SCREEN_SETTLE_MS[0]);
@@ -376,7 +379,8 @@ impl Shell {
             let pointer = |kind, target, at, rect| Msg::Pointer(Pointer { kind, target, at, rect });
             let msg = match interaction {
                 Interaction::Hover(inside) if window == PANEL => {
-                    // A game or a presentation has the screen: the edge does not summon the panel.
+                    // A game or a presentation has the screen, or the panel keeps to the
+                    // desktop and a program is in front: the edge does not summon the panel.
                     if inside && !self.state.panel_shown() && self.edge_closed(self.monitor) {
                         continue;
                     }
@@ -403,7 +407,8 @@ impl Shell {
     }
 
     /// Looks at what is on the monitors now: which of them a game, a film or a slide show
-    /// has to itself. The edges of the screen follow from that: see [`Self::closed`].
+    /// has to itself, and whether the panel, asked to keep to the desktop, has a program
+    /// in front of it. The edges of the screen follow from that: see [`Self::closed`].
     /// What has a monitor goes to the log once: a panel that will not come out can then
     /// be explained.
     fn look_at_screens(&mut self) {
@@ -416,6 +421,8 @@ impl Shell {
         }
         let taken = |(monitor, app): (&Monitor, &Option<_>)| app.is_some().then_some(monitor.id);
         self.taken = self.monitors.iter().zip(&apps).filter_map(taken).collect();
+        let keeps_to_desktop = self.state.behavior.desktop_only && self.state.behavior.auto_hide;
+        self.off_desktop = keeps_to_desktop && !loftbar_platform::desktop_in_front() && !loftbar_platform::foreground_is_ours();
         if !self.taken.is_empty() && self.screen_looks == 0 {
             loftbar_platform::set_timer(SCREEN_TIMER, SCREEN_WATCH_MS);
         }
@@ -425,7 +432,7 @@ impl Shell {
     /// own window and the sensors keep away from such an edge altogether, so that the
     /// pointer there stays the business of the program under it.
     fn closed(&self, monitor: isize) -> bool {
-        self.taken.contains(&monitor)
+        self.off_desktop || self.taken.contains(&monitor)
     }
 
     /// Looks again, and says whether the edge of `monitor` is closed.

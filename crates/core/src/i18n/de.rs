@@ -101,6 +101,8 @@ pub const DE: Strings = Strings {
     bar_height: "Höhe der Leiste",
     auto_hide: "Ordnerleiste automatisch ausblenden",
     auto_hide_hint: "Fährt heraus, wenn der Mauszeiger am Bildschirmrand verweilt",
+    desktop_only: "Nur auf dem Desktop",
+    desktop_only_hint: "Der Bildschirmrand ruft die Leiste nur, wenn der Desktop im Vordergrund ist, nicht über anderen Programmen",
     reveal_delay: "Verzögerung beim Einblenden",
     reveal_delay_hint: "Wie lange der Zeiger am Bildschirmrand ruhen muss",
     taskbar_auto_hide: "Taskleiste automatisch ausblenden",

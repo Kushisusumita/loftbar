@@ -1945,6 +1945,7 @@ impl Cx<'_> {
             SwitchKey::Arrows => self.flip_behavior(|b| b.arrows = !b.arrows),
             SwitchKey::List => self.flip_behavior(|b| b.list = !b.list),
             SwitchKey::AutoHide => self.flip_behavior(|b| b.auto_hide = !b.auto_hide),
+            SwitchKey::DesktopOnly => self.flip_behavior(|b| b.desktop_only = !b.desktop_only),
             SwitchKey::HoverOpen => self.flip_behavior(|b| b.hover_open = !b.hover_open),
             SwitchKey::Motion => self.flip_behavior(|b| b.motion = !b.motion),
             SwitchKey::Gear => self.flip_behavior(|b| b.gear = !b.gear),

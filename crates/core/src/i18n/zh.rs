@@ -101,6 +101,8 @@ pub const ZH: Strings = Strings {
     bar_height: "面板高度",
     auto_hide: "自动隐藏文件夹面板",
     auto_hide_hint: "指针停留在屏幕边缘时滑出",
+    desktop_only: "仅在桌面上",
+    desktop_only_hint: "仅当桌面位于前台时，屏幕边缘才会唤出面板；在其他程序上方不会唤出",
     reveal_delay: "显示延迟",
     reveal_delay_hint: "指针需在屏幕边缘停留的时间",
     taskbar_auto_hide: "自动隐藏任务栏",

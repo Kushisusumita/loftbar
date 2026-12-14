@@ -101,6 +101,8 @@ pub const JA: Strings = Strings {
     bar_height: "パネルの高さ",
     auto_hide: "フォルダー パネルを自動的に隠す",
     auto_hide_hint: "ポインターを画面の端に置くと表示されます",
+    desktop_only: "デスクトップでのみ",
+    desktop_only_hint: "デスクトップが前面にあるときだけ、画面の端でパネルを呼び出します。ほかのアプリの上では呼び出しません",
     reveal_delay: "表示までの待ち時間",
     reveal_delay_hint: "ポインターを画面の端に置いておく時間",
     taskbar_auto_hide: "タスク バーを自動的に隠す",

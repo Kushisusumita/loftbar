@@ -101,6 +101,8 @@ pub const KO: Strings = Strings {
     bar_height: "패널 높이",
     auto_hide: "자동으로 폴더 패널 숨기기",
     auto_hide_hint: "포인터를 화면 가장자리에 두면 나타납니다",
+    desktop_only: "바탕 화면에서만",
+    desktop_only_hint: "바탕 화면이 앞에 있을 때만 화면 가장자리에서 패널을 불러옵니다. 다른 프로그램 위에서는 불러오지 않습니다",
     reveal_delay: "표시 지연",
     reveal_delay_hint: "포인터를 화면 가장자리에 두어야 하는 시간",
     taskbar_auto_hide: "자동으로 작업 표시줄 숨기기",

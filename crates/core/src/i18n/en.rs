@@ -101,6 +101,8 @@ pub const EN: Strings = Strings {
     bar_height: "Panel height",
     auto_hide: "Auto-hide the folder panel",
     auto_hide_hint: "Slides out when the pointer rests on the screen edge",
+    desktop_only: "Only on the desktop",
+    desktop_only_hint: "The screen edge calls the panel only while the desktop is in front, not over other programs",
     reveal_delay: "Reveal delay",
     reveal_delay_hint: "How long the pointer must rest at the screen edge",
     taskbar_auto_hide: "Auto-hide the taskbar",

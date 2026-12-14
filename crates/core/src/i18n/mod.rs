@@ -316,6 +316,8 @@ pub struct Strings {
     pub bar_height: &'static str,
     pub auto_hide: &'static str,
     pub auto_hide_hint: &'static str,
+    pub desktop_only: &'static str,
+    pub desktop_only_hint: &'static str,
     pub reveal_delay: &'static str,
     pub reveal_delay_hint: &'static str,
     pub taskbar_auto_hide: &'static str,
