@@ -59,38 +59,46 @@ fn child(dir: &Path, name: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// A directory entry worth showing.
-struct Seen {
-    entry: Entry,
-    /// A directory that is really there, not a link to one elsewhere.
-    real_dir: bool,
+/// Whether an entry with these attributes is shown: never one that belongs to the
+/// system, and a hidden one only when `hidden` ones are asked for. What Windows keeps
+/// for itself stays out of sight either way, as it does in File Explorer when hidden
+/// items are shown.
+pub fn is_shown(attributes: u32, hidden: bool) -> bool {
+    attributes & FILE_ATTRIBUTE_SYSTEM == 0 && (attributes & FILE_ATTRIBUTE_HIDDEN == 0 || hidden)
 }
 
-/// What the entry is shown and ordered by. `None` for one that belongs to the system,
-/// one that is hidden unless `hidden` ones are asked for, and one whose name cannot be
-/// written out. What Windows keeps for itself stays out of sight either way, as it does
-/// in File Explorer when hidden items are shown.
-fn see(item: &fs::DirEntry, hidden: bool) -> Option<Seen> {
-    let meta = item.metadata().ok()?;
-    let attributes = meta.file_attributes();
-    if attributes & FILE_ATTRIBUTE_SYSTEM != 0 || (attributes & FILE_ATTRIBUTE_HIDDEN != 0 && !hidden) {
-        return None;
-    }
-    let name = item.file_name().into_string().ok()?;
+/// A directory that is really there, not a link to one elsewhere: the kind a search
+/// walks into.
+pub fn is_real_dir(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+}
+
+/// What an entry is shown and ordered by, from what the disk says of it.
+pub fn entry_of(name: String, meta: &fs::Metadata) -> Entry {
     // A link to a directory is entered like a directory.
     let dir = meta.is_dir() || meta.file_type().is_symlink_dir();
     let seconds = |file_time: u64| (file_time / 10_000_000).saturating_sub(EPOCH_GAP);
-    let entry = Entry {
+    Entry {
         name,
         kind: if dir { EntryKind::Dir } else { EntryKind::File },
         size: if dir { 0 } else { meta.file_size() },
         zone: loftbar_platform::local_shift(meta.last_write_time()),
         modified: seconds(meta.last_write_time()),
         created: seconds(meta.creation_time()),
-        attributes,
+        attributes: meta.file_attributes(),
         ..Entry::default()
-    };
-    Some(Seen { entry, real_dir: meta.is_dir() && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 })
+    }
+}
+
+/// What the entry is shown and ordered by. `None` for one that is not shown, and one
+/// whose name cannot be written out.
+fn see(item: &fs::DirEntry, hidden: bool) -> Option<Entry> {
+    let meta = item.metadata().ok()?;
+    if !is_shown(meta.file_attributes(), hidden) {
+        return None;
+    }
+    let name = item.file_name().into_string().ok()?;
+    Some(entry_of(name, &meta))
 }
 
 /// Every visible entry of `dir`, in no order, up to the scan limit; with `hidden`, the
@@ -98,8 +106,8 @@ fn see(item: &fs::DirEntry, hidden: bool) -> Option<Seen> {
 fn scan(dir: &Path, hidden: bool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
     for item in fs::read_dir(dir)? {
-        if let Some(seen) = see(&item?, hidden) {
-            entries.push(seen.entry);
+        if let Some(entry) = see(&item?, hidden) {
+            entries.push(entry);
             if entries.len() == SCAN_LIMIT {
                 break;
             }
@@ -257,48 +265,17 @@ pub fn list(dir: &Path, limit: usize, by: SortBy, descending: bool, hidden: bool
 /// directories are found but not walked into, so a search neither runs in circles nor
 /// leaves the folder; nothing is opened, only names are read. Directories that cannot
 /// be read are passed over. `None` when `stop` said to give the search up.
+///
+/// The names are read into a list and the list is searched: see [`crate::index`], which
+/// keeps such lists ready from one search to the next. This is a search that keeps
+/// nothing, as the tests of what a search finds want it.
+#[cfg(test)]
 pub fn search(dir: &Path, query: &str, hidden: bool, stop: &dyn Fn() -> bool) -> Option<Vec<Entry>> {
-    let query = query.to_lowercase();
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let mut found = Vec::new();
-    if words.is_empty() {
-        return Some(found);
+    if query.split_whitespace().next().is_none() {
+        return Some(Vec::new());
     }
-    let mut looked_at = 0usize;
-    // The directories of one level, as paths below `dir`; the folder itself first.
-    let mut level = vec![String::new()];
-    for _ in 0..=SEARCH_DEPTH {
-        let mut deeper = Vec::new();
-        for below in level {
-            if stop() {
-                return None;
-            }
-            let Ok(items) = fs::read_dir(dir.join(&below)) else { continue };
-            for Seen { mut entry, real_dir } in items.flatten().filter_map(|item| see(&item, hidden)) {
-                looked_at += 1;
-                let path = if below.is_empty() { entry.name.clone() } else { format!("{below}\\{}", entry.name) };
-                if real_dir {
-                    deeper.push(path.clone());
-                }
-                let name = entry.name.to_lowercase();
-                if words.iter().all(|word| name.contains(word)) {
-                    entry.name = path;
-                    found.push(entry);
-                }
-                if found.len() == FOUND_LIMIT || looked_at == SEARCH_SCAN_LIMIT {
-                    return Some(found);
-                }
-                if looked_at.is_multiple_of(512) && stop() {
-                    return None;
-                }
-            }
-        }
-        if deeper.is_empty() {
-            break;
-        }
-        level = deeper;
-    }
-    Some(found)
+    let tree = crate::index::Tree::build(dir, hidden, stop)?;
+    Some(tree.entries("", query))
 }
 
 /// What a look at `dir` finds: how many visible entries it holds, or that it is not

@@ -607,6 +607,7 @@ impl Shell {
             Effect::ReadSizes { dir, wanted } => self.worker.send(Job::Sizes { dir, wanted }),
             Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query, hidden: self.state.behavior.show_hidden }),
             Effect::StopSearch => self.worker.send(Job::StopSearch),
+            Effect::PrepareSearch(dir) => self.worker.send(Job::Index { dir, hidden: self.state.behavior.show_hidden }),
             Effect::CountDir { tab, dir, id, again } => {
                 let hidden = self.state.behavior.show_hidden;
                 self.worker.send(Job::Count { tab, dir, known: id, again, hidden });

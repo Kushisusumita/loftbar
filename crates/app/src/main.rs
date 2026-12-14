@@ -9,6 +9,7 @@
 
 mod files;
 mod fonts;
+mod index;
 mod log;
 mod paths;
 mod shell;

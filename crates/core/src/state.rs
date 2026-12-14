@@ -993,6 +993,8 @@ pub enum FsOutcome {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     ListDir(PathBuf),
+    /// A search is about to be typed in `dir`: get the names below it ready.
+    PrepareSearch(PathBuf),
     /// Read the width and height of these pictures below `dir` from the heads of their
     /// files: each named as it lies there, with the attributes Windows keeps for it.
     ReadSizes {

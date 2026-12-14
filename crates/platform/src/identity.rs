@@ -58,6 +58,18 @@ fn id_of(opened: &Opened) -> Option<DirId> {
     Some(DirId { volume: info.VolumeSerialNumber, file: u128::from_le_bytes(info.FileId.Identifier) })
 }
 
+/// The identity alone of what is at `path`, on whatever drive: the number the change
+/// journal of the drive names it by. Asked of many directories at once, so nothing is
+/// asked of the drive itself.
+pub fn file_id(path: &Path) -> Option<u128> {
+    let opened = open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the call fills a struct of the size it is told, for a handle that is open
+    // for as long as `opened` lives.
+    unsafe { GetFileInformationByHandleEx(opened.0, FileIdInfo, (&raw mut info).cast(), size_of::<FILE_ID_INFO>() as u32).ok()? };
+    Some(u128::from_le_bytes(info.FileId.Identifier))
+}
+
 /// What the directory at `path` is known by on its drive. `None` when it is not there,
 /// or lies on a drive that gives no lasting identities.
 pub fn dir_id(path: &Path) -> Option<DirId> {
