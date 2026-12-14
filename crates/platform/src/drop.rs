@@ -155,7 +155,9 @@ thread_local! {
 }
 
 /// Looks at, or changes, what is known of `window`. Nothing that calls out, to the shell
-/// or to the application, is done inside: either may come back in here.
+/// or to the application, is done inside: either may come back in here. Letting go of
+/// what a drag left behind calls out too, so whatever is replaced is handed back to be
+/// let go of outside.
 fn zone<R>(window: WindowId, with: impl FnOnce(&mut Zone) -> R) -> Option<R> {
     ZONES.with_borrow_mut(|zones| zones.iter_mut().find(|(id, _)| *id == window).map(|(_, zone)| with(zone)))
 }
@@ -197,7 +199,11 @@ fn come_to(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DRO
     // The shell may let other calls in while it is asked: the files may have left since.
     let still_here = zone(window, |zone| zone.data.is_some()).unwrap_or(false);
     if still_here {
-        zone(window, |zone| (zone.over, zone.told) = (come, true));
+        let before = zone(window, |zone| {
+            zone.told = true;
+            std::mem::replace(&mut zone.over, come)
+        });
+        drop(before);
         dispatch(Event::DragOver { window, on });
     } else if let Some(Over { shell: Some(shell), .. }) = come {
         // SAFETY: a taker the shell made on this thread.
@@ -266,10 +272,14 @@ impl IDropTarget_Impl for Taker_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let (window, dragged) = (self.window, data.as_ref());
-        let hwnd = zone(window, |zone| {
-            (zone.data, zone.held) = (dragged.filter(|data| carries_files(data)).cloned(), keys);
-            zone.hwnd
+        // A drag whose source died in the middle never said that it left: what it
+        // left behind is let go of here, outside the look at the zone.
+        let files = dragged.filter(|data| carries_files(data)).cloned();
+        let known = zone(window, |zone| {
+            (zone.held, zone.told) = (keys, false);
+            (zone.hwnd, std::mem::replace(&mut zone.data, files), zone.over.take())
         });
+        let hwnd = known.map(|(hwnd, ..)| hwnd);
         exchange(effect, |allowed| {
             come_to(window, keys, pt, allowed);
             let answer = answer(window, keys, pt, allowed);
@@ -366,7 +376,13 @@ impl Drop for DropZone {
     fn drop(&mut self) {
         // SAFETY: revoking a registration this value made; failing is harmless.
         let _ = unsafe { RevokeDragDrop(self.hwnd) };
-        ZONES.with_borrow_mut(|zones| zones.retain(|(id, _)| *id != self.window));
+        // Taken out first and let go of afterwards: what a drag in flight left in it
+        // belongs to another program.
+        let gone = ZONES.with_borrow_mut(|zones| {
+            let at = zones.iter().position(|(id, _)| *id == self.window)?;
+            Some(zones.remove(at))
+        });
+        drop(gone);
     }
 }
 
@@ -622,6 +638,18 @@ mod tests {
             taker.DragLeave().expect("left");
         }
         assert!(heard.borrow().is_empty(), "the application hears nothing of it");
+
+        // A drag whose source died over the window never says that it left. The next
+        // one is heard afresh, and what the first left behind is let go of.
+        // SAFETY: as above.
+        unsafe {
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered");
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered again");
+            taker.DragLeave().expect("left");
+        }
+        assert_eq!(heard.borrow().join(", "), "over Some(Panel), over Some(Panel), left");
     }
 
     #[test]
