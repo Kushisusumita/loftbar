@@ -25,7 +25,8 @@ use windows::Win32::UI::Shell::{
     IFileOpenDialog, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IFileSaveDialog, ILCreateFromPathW,
     ILFree, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT, SHAppBarMessage, SHCreateItemFromParsingName, SHELLEXECUTEINFOW,
     SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderPath, SHOP_FILEPATH, SHObjectProperties,
-    SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, ShellExecuteExW, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    SHOpenFolderAndSelectItems, SIGDN_FILESYSPATH, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY, ShellExecuteExW,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, implement, w};
@@ -423,6 +424,10 @@ fn recycle_to(path: &Path) -> Result<PathBuf> {
 
 /// Largest icon side asked of the shell, in pixels.
 const MAX_ICON: u32 = 256;
+/// Largest side of a whole picture of what is in a file: a tile of the wall of pictures
+/// is filled by one, and a long strip has to be fetched large for its short side to
+/// reach across the tile.
+pub const MAX_THUMBNAIL: u32 = 1024;
 
 /// The icon File Explorer shows for the file at `path`, `px` pixels square; or, for
 /// `thumb`, the small picture of what is in the file that Explorer shows for pictures
@@ -434,16 +439,31 @@ pub fn file_icon(path: &Path, px: u32, thumb: bool) -> Option<IconBitmap> {
     if !path.is_absolute() || !(8..=MAX_ICON).contains(&px) {
         return None;
     }
-    // Asked from several threads at once, the shell now and then refuses a picture it
-    // hands over a moment later. One refusal is not taken for an answer.
-    shell_picture(path, px, thumb).or_else(|| {
+    asked_twice(path, px, thumb, thumb)
+}
+
+/// The picture of what is in the file at `path` as it is, to its edges, fitted into a
+/// square of `px` pixels with its proportions kept: for whoever fills a shape of their
+/// own with it. Otherwise as [`file_icon`] asked for a thumbnail.
+pub fn file_picture(path: &Path, px: u32) -> Option<IconBitmap> {
+    if !path.is_absolute() || !(8..=MAX_THUMBNAIL).contains(&px) {
+        return None;
+    }
+    asked_twice(path, px, true, false)
+}
+
+/// Asked from several threads at once, the shell now and then refuses a picture it
+/// hands over a moment later. One refusal is not taken for an answer.
+fn asked_twice(path: &Path, px: u32, thumb: bool, rounded: bool) -> Option<IconBitmap> {
+    shell_picture(path, px, thumb, rounded).or_else(|| {
         std::thread::sleep(std::time::Duration::from_millis(40));
-        shell_picture(path, px, thumb)
+        shell_picture(path, px, thumb, rounded)
     })
 }
 
-/// One request to the shell for the icon or the thumbnail of the file at `path`.
-fn shell_picture(path: &Path, px: u32, thumb: bool) -> Option<IconBitmap> {
+/// One request to the shell for the icon or the thumbnail of the file at `path`. A
+/// thumbnail that is `rounded` gets the corners of a tile of its own.
+fn shell_picture(path: &Path, px: u32, thumb: bool, rounded: bool) -> Option<IconBitmap> {
     let name = wide(path).ok()?;
     let side = px as i32;
     // SAFETY: the path is NUL-terminated and outlives the call. The bitmap the shell
@@ -452,12 +472,19 @@ fn shell_picture(path: &Path, px: u32, thumb: bool) -> Option<IconBitmap> {
     // `width` × `height` pixels of four bytes, rows from the top.
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).ok()?;
-        let flags = if thumb { SIIGBF_RESIZETOFIT } else { SIIGBF_ICONONLY };
+        // A whole picture is a picture or nothing: an icon handed out in its place
+        // would be stretched over a tile as if it were one.
+        let flags = match (thumb, rounded) {
+            (true, true) => SIIGBF_RESIZETOFIT,
+            (true, false) => SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY,
+            (false, _) => SIIGBF_ICONONLY,
+        };
         let image = factory.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
         let mut shape = BITMAP::default();
         let described = GetObjectW(image.into(), size_of::<BITMAP>() as i32, Some((&raw mut shape).cast())) != 0;
         let (width, height) = (shape.bmWidth, shape.bmHeight.abs());
-        let sane = described && (1..=MAX_ICON as i32).contains(&width) && (1..=MAX_ICON as i32).contains(&height);
+        // What comes back fits the square that was asked for, or it is not believed.
+        let sane = described && (1..=side).contains(&width) && (1..=side).contains(&height);
         let mut bgra = vec![0u8; if sane { width as usize * height as usize * 4 } else { 0 }];
         let mut copied = 0;
         if sane {
@@ -480,7 +507,7 @@ fn shell_picture(path: &Path, px: u32, thumb: bool) -> Option<IconBitmap> {
         let _ = DeleteObject(image.into());
         (copied == height && sane).then(|| {
             let mut bgra = premultiplied(bgra);
-            if thumb {
+            if rounded {
                 round_corners(&mut bgra, width as usize, height as usize, (px / 8) as usize);
             }
             IconBitmap { width: width as u32, height: height as u32, bgra }
@@ -627,6 +654,83 @@ pub fn set_autostart(on: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture of one colour, `width` × `height`, written as the plainest file there
+    /// is for one: a bitmap of three bytes a pixel.
+    fn bitmap_file(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
+        let row = (width * 3).div_ceil(4) * 4;
+        let pixels = row * height;
+        let mut file = Vec::with_capacity(54 + pixels as usize);
+        file.extend_from_slice(b"BM");
+        file.extend_from_slice(&(54 + pixels).to_le_bytes());
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&54u32.to_le_bytes());
+        file.extend_from_slice(&40u32.to_le_bytes());
+        file.extend_from_slice(&width.to_le_bytes());
+        file.extend_from_slice(&height.to_le_bytes());
+        file.extend_from_slice(&[1, 0, 24, 0]);
+        file.extend_from_slice(&[0; 4]);
+        file.extend_from_slice(&pixels.to_le_bytes());
+        file.extend_from_slice(&[0; 16]);
+        file.resize(54 + pixels as usize, 0x90);
+        let path = dir.join(name);
+        std::fs::write(&path, file).expect("written");
+        path
+    }
+
+    /// A directory of a test's own, removed with what is in it at the end.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("loftbar-shell-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("a scratch directory");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_whole_picture_keeps_its_proportions_and_its_corners() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("whole");
+        let path = bitmap_file(&scratch.0, "wide.bmp", 256, 128);
+
+        let whole = file_picture(&path, 64).expect("a picture of the picture");
+        assert_eq!((whole.width, whole.height), (64, 32), "fitted into the square, twice as wide as tall still");
+        assert_eq!(whole.bgra[3], 255, "to its very corner: whoever shows it gives it a shape");
+
+        let tile = file_icon(&path, 64, true).expect("a thumbnail of the picture");
+        assert_eq!(tile.bgra[3], 0, "the thumbnail of a tile has its corners rounded");
+    }
+
+    #[test]
+    fn a_file_without_a_picture_of_itself_has_no_whole_picture() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("none");
+        let path = scratch.0.join("words.txt");
+        std::fs::write(&path, "words").expect("written");
+        assert!(file_picture(&path, 64).is_none(), "an icon is not handed out in a picture's place");
+        assert!(file_icon(&path, 64, true).is_some(), "as it is where a tile shows whatever the file has");
+    }
+
+    #[test]
+    fn a_whole_picture_may_be_larger_than_an_icon_but_not_without_end() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("large");
+        let path = bitmap_file(&scratch.0, "tall.bmp", 400, 1200);
+        let whole = file_picture(&path, 600).expect("larger than any icon");
+        assert_eq!((whole.width, whole.height), (200, 600));
+        assert!(file_icon(&path, 600, true).is_none(), "an icon is never asked for at that size");
+        assert!(file_picture(&path, MAX_THUMBNAIL + 1).is_none());
+        assert!(file_picture(Path::new("tall.bmp"), 64).is_none(), "nor for a path that does not say where it is");
+    }
 
     #[test]
     fn an_icon_without_transparency_is_made_opaque() {

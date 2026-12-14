@@ -41,6 +41,12 @@ pub enum Job {
         query: String,
     },
     StopSearch,
+    /// Read the width and height of pictures below `dir` from the heads of their files:
+    /// each named as it lies there, with the attributes Windows keeps for it.
+    Sizes {
+        dir: PathBuf,
+        wanted: Vec<(String, u32)>,
+    },
     /// Look at a folder's directory. If it is not there and its identity is known, look
     /// for where on its drive it went. `again` marks a second look at one found gone.
     Count {
@@ -82,6 +88,11 @@ pub enum Done {
         result: Result<Vec<Entry>, Failure>,
         /// How many entries the directory has; the listing may hold fewer.
         total: usize,
+    },
+    /// The sizes of the pictures asked about, every one answered.
+    Sized {
+        dir: PathBuf,
+        sizes: Vec<(String, (u32, u32))>,
     },
     Counted {
         tab: TabId,
@@ -242,8 +253,10 @@ impl Worker {
                 let (report, queue) = (reporter.clone(), icons.clone());
                 spawn("loftbar-icons", move || {
                     let _com = loftbar_platform::com_apartment();
-                    while let Some(IconRequest { key, path, px, thumb }) = queue.pop() {
-                        report.send(Done::Icon { key, bitmap: loftbar_platform::file_icon(&path, px, thumb) });
+                    while let Some(IconRequest { key, path, px, thumb, whole }) = queue.pop() {
+                        let bitmap =
+                            if whole { loftbar_platform::file_picture(&path, px) } else { loftbar_platform::file_icon(&path, px, thumb) };
+                        report.send(Done::Icon { key, bitmap });
                     }
                 })
             })
@@ -357,6 +370,10 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
             Ok((entries, total)) => Done::Listed { dir, result: Ok(entries), total },
             Err(error) => Done::Listed { dir, result: Err(files::explain(&error)), total: 0 },
         }),
+        Job::Sizes { dir, wanted } => {
+            let sizes = files::picture_sizes(&dir, wanted);
+            Some(Done::Sized { dir, sizes })
+        }
         Job::Count { tab, dir, known, again } => Some(match files::look(&dir) {
             found @ Found::Holds(_) => Done::Counted { tab, found, id: loftbar_platform::dir_id(&dir), again },
             found => match known.and_then(|id| files::moved_to(&dir, id)) {
@@ -632,7 +649,7 @@ mod tests {
     fn icons_are_fetched_on_their_own_thread() {
         let mut rig = rig("worker-icon");
         let program = Path::new("C:\\Windows\\explorer.exe");
-        let request = IconRequest { key: IconKey::new(program, 32, false), path: program.to_owned(), px: 32, thumb: false };
+        let request = IconRequest { key: IconKey::new(program, 32, false), path: program.to_owned(), px: 32, thumb: false, whole: false };
         match rig.ask(Job::Icon(request.clone())) {
             Done::Icon { key, bitmap } => {
                 assert_eq!(key, request.key);
@@ -688,7 +705,7 @@ mod tests {
         let queue = IconQueue::default();
         let request = |n: usize| {
             let path = PathBuf::from(format!("C:\\pictures\\{n}.png"));
-            IconRequest { key: IconKey::new(&path, 40, true), path, px: 40, thumb: true }
+            IconRequest { key: IconKey::new(&path, 40, true), path, px: 40, thumb: true, whole: false }
         };
         assert_eq!(queue.push(request(1)), None);
         assert_eq!(queue.push(request(2)), None);

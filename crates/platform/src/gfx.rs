@@ -80,6 +80,8 @@ pub struct IconKey {
     /// Side of the icon, in pixels.
     px: u32,
     thumb: bool,
+    /// The picture as it is, to its edges: its corners are left for whoever shows it.
+    whole: bool,
 }
 
 impl IconKey {
@@ -87,7 +89,12 @@ impl IconKey {
         let extension = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         let own = thumb || OWN_ICON.contains(&extension.as_str());
         let name = if own { path.to_string_lossy().to_lowercase() } else { format!(".{extension}") };
-        Self { name, px, thumb }
+        Self { name, px, thumb, whole: false }
+    }
+
+    /// The key of the whole picture of what is in a file, fitted into `px` pixels.
+    pub fn whole(path: &Path, px: u32) -> Self {
+        Self { name: path.to_string_lossy().to_lowercase(), px, thumb: true, whole: true }
     }
 }
 
@@ -99,6 +106,8 @@ pub struct IconRequest {
     pub px: u32,
     /// A small picture of what is in the file, not the icon of its kind.
     pub thumb: bool,
+    /// That picture as it is, to its edges, with no corners rounded.
+    pub whole: bool,
 }
 
 /// Pixels of a fetched icon: rows top to bottom, four bytes a pixel, blue first,
@@ -581,7 +590,16 @@ impl Gfx {
     /// The icon of the file at `path`, `px` pixels square, if it has been fetched. An
     /// icon asked for the first time is put on the list of those to fetch.
     pub(crate) fn file_icon(&self, path: &Path, px: u32, thumb: bool) -> Option<CompositionSurfaceBrush> {
-        let key = IconKey::new(path, px, thumb);
+        self.fetched(IconKey::new(path, px, thumb), path)
+    }
+
+    /// The whole picture of what is in the file at `path`, fitted into `px` pixels, if
+    /// it has been fetched; asked for the first time, it is put on the list too.
+    pub(crate) fn file_picture(&self, path: &Path, px: u32) -> Option<CompositionSurfaceBrush> {
+        self.fetched(IconKey::whole(path, px), path)
+    }
+
+    fn fetched(&self, key: IconKey, path: &Path) -> Option<CompositionSurfaceBrush> {
         let mut icons = self.file_icons.borrow_mut();
         match icons.get(&key) {
             Some(FileIcon::Ready(brush)) => return Some(brush.clone()),
@@ -589,8 +607,19 @@ impl Gfx {
             None => {}
         }
         icons.put(key.clone(), FileIcon::Waiting, 0);
-        self.wanted_icons.borrow_mut().push(IconRequest { key, path: path.to_owned(), px, thumb });
+        let (px, thumb, whole) = (key.px, key.thumb, key.whole);
+        self.wanted_icons.borrow_mut().push(IconRequest { key, path: path.to_owned(), px, thumb, whole });
         None
+    }
+
+    /// Whether the whole picture of this file has been fetched, and whether the shell
+    /// was asked for it and had none.
+    pub(crate) fn has_file_picture(&self, path: &Path, px: u32) -> bool {
+        matches!(self.file_icons.borrow().peek(&IconKey::whole(path, px)), Some(FileIcon::Ready(_)))
+    }
+
+    pub(crate) fn lacks_file_picture(&self, path: &Path, px: u32) -> bool {
+        matches!(self.file_icons.borrow().peek(&IconKey::whole(path, px)), Some(FileIcon::Missing))
     }
 
     pub(crate) fn has_file_icon(&self, path: &Path, px: u32, thumb: bool) -> bool {

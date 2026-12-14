@@ -457,6 +457,9 @@ impl Shell {
                 Interaction::Grab { target, at, rect } => Msg::Grab { surface: place, target, at, rect },
                 Interaction::Carry(at) => Msg::Carry { at },
                 Interaction::Release => Msg::Release,
+                // With Ctrl held the wheel does not scroll: it brings what is shown
+                // closer or sets it further off, as it does in File Explorer.
+                Interaction::Wheel(delta) if mods.ctrl => Msg::Zoom { surface: place, closer: delta < 0.0 },
                 Interaction::Wheel(delta) => Msg::Wheel { surface: place, delta },
             };
             self.send(msg);
@@ -600,6 +603,7 @@ impl Shell {
                 let (by, descending) = (self.state.behavior.sort, self.state.behavior.sort_desc);
                 self.worker.send(Job::List { dir, by, descending });
             }
+            Effect::ReadSizes { dir, wanted } => self.worker.send(Job::Sizes { dir, wanted }),
             Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query }),
             Effect::StopSearch => self.worker.send(Job::StopSearch),
             Effect::CountDir { tab, dir, id, again } => self.worker.send(Job::Count { tab, dir, known: id, again }),
@@ -698,6 +702,7 @@ impl Shell {
             let t = self.state.t();
             let msg = match done {
                 Done::Listed { dir, result, total } => Msg::Listed { dir, result, total },
+                Done::Sized { dir, sizes } => Msg::Sized { dir, sizes },
                 Done::Counted { tab, found, id, again } => Msg::Counted { tab, found, id, again },
                 Done::Pictures(names) => Msg::Pictures(names),
                 Done::PictureKept(result) => Msg::PictureKept(result.map(Some)),

@@ -17,14 +17,15 @@ use loftbar_core::target::Target;
 use windows::Foundation::TimeSpan;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    AnimationIterationBehavior, CompositionEasingFunction, CompositionObject, CompositionRoundedRectangleGeometry, CompositionStrokeCap,
-    CompositionStrokeLineJoin, Compositor, ContainerVisual, Visual,
+    AnimationIterationBehavior, CompositionEasingFunction, CompositionObject, CompositionRoundedRectangleGeometry, CompositionStretch,
+    CompositionStrokeCap, CompositionStrokeLineJoin, Compositor, ContainerVisual, Visual,
 };
 use windows::core::{HSTRING, Interface};
 use windows_numerics::{Vector2, Vector3};
 
 use crate::error::Result;
 use crate::gfx::{Gfx, TextRun};
+use crate::shell::MAX_THUMBNAIL;
 
 /// The curves of the design, as CSS writes them.
 #[derive(Clone, Copy)]
@@ -239,6 +240,12 @@ impl Renderer {
 
     fn px(&self, dip: f32) -> f32 {
         (dip * self.scale).round()
+    }
+
+    /// The side, in pixels, of the square a whole picture is fetched to fit in, for one
+    /// that is to be `fetch` DIPs on its longer side: no more than the shell is asked for.
+    fn picture_px(&self, fetch: f32) -> u32 {
+        (self.px(fetch) as u32).clamp(8, MAX_THUMBNAIL)
     }
 
     fn size_px(&self, size: Size) -> Vector2 {
@@ -565,6 +572,10 @@ impl Renderer {
         let opacity = self.resting_opacity(node);
         let icon_ready = match &node.paint {
             Paint::FileIcon { path, thumb, .. } => gfx.has_file_icon(path, self.size_px(node.rect.size()).x as u32, *thumb),
+            Paint::Picture { path, fetch, .. } => {
+                let px = self.picture_px(*fetch);
+                gfx.has_file_picture(path, px) || gfx.lacks_file_picture(path, px)
+            }
             _ => true,
         };
         // A node that glides keeps its visual through a change of size; any other is
@@ -605,12 +616,16 @@ impl Renderer {
             _ if node.pulse => self.pulse(motion, &visual, opacity, 0)?,
             // A stand-in keeps out of sight for a moment: most icons arrive at once,
             // and one thing shown and then swapped for another is a flicker.
-            Paint::FileIcon { thumb: true, .. } if !icon_ready => self.pulse(motion, &visual, opacity, STAND_IN_AFTER_MS)?,
+            Paint::FileIcon { thumb: true, .. } | Paint::Picture { .. } if !icon_ready => {
+                self.pulse(motion, &visual, opacity, STAND_IN_AFTER_MS)?;
+            }
             Paint::FileIcon { .. } if !icon_ready && motion.on => {
                 visual.SetOpacity(0.0)?;
                 motion.scalar(&visual, "Opacity", Some(0.0), opacity, Tween::new(160, Ease::Linear).after(STAND_IN_AFTER_MS))?;
             }
-            Paint::FileIcon { .. } if arrived => motion.scalar(&visual, "Opacity", Some(0.0), opacity, Tween::new(150, Ease::Linear))?,
+            Paint::FileIcon { .. } | Paint::Picture { .. } if arrived => {
+                motion.scalar(&visual, "Opacity", Some(0.0), opacity, Tween::new(150, Ease::Linear))?;
+            }
             _ => {}
         }
         if matches!(node.hover, Some((_, HoverKind::Lift | HoverKind::Pop))) {
@@ -747,6 +762,41 @@ impl Renderer {
                     Ok(holder.cast()?)
                 }
             },
+            Paint::Picture { path, fallback, color: ink, radius, fetch } => {
+                let px = self.picture_px(*fetch);
+                match gfx.file_picture(path, px) {
+                    Some(brush) => {
+                        // A brush of its own over the same pixels: this one fills its box
+                        // to the edges, and the one kept for the file goes on fitting
+                        // inside whatever else shows it.
+                        let filling = c.CreateSurfaceBrushWithSurface(&brush.Surface()?)?;
+                        filling.SetStretch(CompositionStretch::UniformToFill)?;
+                        let sprite = c.CreateSpriteVisual()?;
+                        sprite.SetSize(size)?;
+                        sprite.SetBrush(&filling)?;
+                        let corners = c.CreateRoundedRectangleGeometry()?;
+                        corners.SetSize(size)?;
+                        let r = self.px(*radius).min(size.x / 2.0).min(size.y / 2.0);
+                        corners.SetCornerRadius(Vector2::new(r, r))?;
+                        sprite.SetClip(&c.CreateGeometricClipWithGeometry(&corners)?)?;
+                        Ok(sprite.cast()?)
+                    }
+                    // On its way: a soft block of the tile's own shape holds its place.
+                    None if !gfx.lacks_file_picture(path, px) => Ok(self.rounded_fill(c, ink.alpha(0.16), *radius, size)?.0),
+                    // The file has no picture to show: the icon of its kind, on the block.
+                    None => {
+                        let (ground, _) = self.rounded_fill(c, ink.alpha(0.1), *radius, size)?;
+                        let side = (size.x.min(size.y) * 0.4).round().clamp(1.0, self.px(40.0));
+                        let stand_in = self.icon(gfx, *fallback, *ink, 1.5, Vector2::new(side, side))?;
+                        stand_in.SetOffset(Vector3::new(((size.x - side) / 2.0).round(), ((size.y - side) / 2.0).round(), 0.0))?;
+                        let holder = c.CreateContainerVisual()?;
+                        holder.SetSize(size)?;
+                        holder.Children()?.InsertAtTop(&ground)?;
+                        holder.Children()?.InsertAtTop(&stand_in)?;
+                        Ok(holder.cast()?)
+                    }
+                }
+            }
             Paint::Text { text, style, color: ink, align, wrap } => {
                 let run = TextRun { text, size: style.size * self.scale, weight: style.weight, color: *ink, align: *align, wrap: *wrap };
                 let brush = gfx.text_brush(&run, size.x, size.y)?;

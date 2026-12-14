@@ -6,14 +6,14 @@ use crate::color::{Hsv, Rgba, parse_color};
 use crate::config::{
     Accent, BarHeight, BarOpacity, Blur, FontSize, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name,
 };
-use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, Position, Shape, SortBy, Theme};
+use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, MosaicColumns, Position, Shape, SortBy, Theme, ViewMode};
 use crate::geom::{Point, Rect};
 use crate::i18n::fill;
 use crate::icons::Icon;
 use crate::menu::{MenuAction, menu_items};
 use crate::model::{
-    DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, TabId, clean_title, folders_from_config, is_picture_name, sort_entries,
-    title_from_path,
+    DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, NO_SIZE, SHAPE_PLAIN, TabId, clean_title, folders_from_config, is_picture_name,
+    sort_entries, title_from_path,
 };
 use crate::names::{ItemName, same_name, unique_name};
 use crate::scene::{ScrollInfo, TextMeasure};
@@ -22,6 +22,8 @@ use crate::target::{ButtonKey, RangeKey, SegKey, SettingsTab, SwatchKey, SwitchK
 use crate::view::{self, Slot};
 
 pub const HOLD_MS: u32 = 1400;
+/// How many pictures are asked about in one go when their sizes are read.
+pub const SIZES_AT_ONCE: usize = 512;
 /// How long files are held over a folder of the panel before it opens under them.
 pub const SPRING_MS: u32 = 700;
 pub const TOAST_MS: u32 = 6000;
@@ -63,6 +65,7 @@ pub fn update(s: &mut AppState, msg: Msg, measure: &dyn TextMeasure) -> Vec<Effe
     let mut cx = Cx { s, out: Vec::new(), measure };
     cx.handle(msg);
     cx.restart_if_due();
+    cx.ask_for_sizes();
     // A search whose folder window has closed, moved on or dropped it is not waited for.
     if before.is_some() && before != searched(cx.s) {
         cx.out.push(Effect::StopSearch);
@@ -97,6 +100,21 @@ fn themed(look: &Look, (bar, win, blur): (u8, u8, u8)) -> Look {
         win_opacity: WinOpacity::new(win.into()),
         blur: Blur::new(blur.into()),
         ..look.clone()
+    }
+}
+
+/// Hands the sizes read for the pictures of `old` on to those of `new` that are the
+/// same files still: of the same name, length and time of change.
+fn keep_sizes(old: &[Entry], new: &mut [Entry]) {
+    let known: std::collections::HashMap<&str, &Entry> =
+        old.iter().filter(|entry| entry.pixels != (0, 0)).map(|entry| (entry.name.as_str(), entry)).collect();
+    if known.is_empty() {
+        return;
+    }
+    for entry in new.iter_mut().filter(|entry| entry.pixels == (0, 0)) {
+        if let Some(was) = known.get(entry.name.as_str()).filter(|was| (was.size, was.modified) == (entry.size, entry.modified)) {
+            entry.pixels = was.pixels;
+        }
     }
 }
 
@@ -145,6 +163,8 @@ impl Cx<'_> {
                 }
             },
             Msg::Wheel { surface, delta } => self.wheel(surface, delta),
+            Msg::Zoom { surface: Surface::Flyout, closer } => self.zoom_wall(closer),
+            Msg::Zoom { .. } => {}
             Msg::Drag { target: Target::Range(key), fraction, .. } => self.set_range(key, fraction),
             Msg::Drag { target: Target::ScrollBar(surface), fraction, .. } => self.scroll_to(surface, fraction),
             // Across the square the colour grows stronger, down it grows darker.
@@ -202,6 +222,7 @@ impl Cx<'_> {
             Msg::PanelHover(inside) => self.panel_hover(inside),
             Msg::PointerLeft => self.rest(),
             Msg::Listed { dir, result, total } => self.listed(&dir, result, total),
+            Msg::Sized { dir, sizes } => self.sized(&dir, sizes),
             Msg::Counted { tab, found, id, again } => self.counted(tab, found, id, again),
             Msg::DiskChanged => self.disk_changed(),
             Msg::DirMoved { from, to } => self.follow(&from, &to),
@@ -793,36 +814,15 @@ impl Cx<'_> {
     fn move_cursor(&mut self, key: Key) {
         let Some(l) = view::flyout::layout(self.s, self.measure) else { return };
         let Some(open) = &self.s.open else { return };
-        let (count, columns) = (open.shown().len(), l.columns.max(1));
+        let count = open.shown().len();
         if count == 0 {
             return;
         }
-        let page = ((l.grid.h / l.pitch).floor().max(1.0) as usize) * columns;
-        let last = count - 1;
-        let to = match (open.cursor.map(|at| at.min(last)), key) {
+        let to = match (open.cursor, key) {
             // The first press lands on the first entry in view.
-            (None, Key::End) => last,
-            (None, _) => (((open.scroll / l.pitch).ceil() as usize) * columns).min(last),
-            (Some(at), Key::Left) => at.saturating_sub(1),
-            (Some(at), Key::Right) => (at + 1).min(last),
-            (Some(at), Key::Up) => {
-                if at >= columns {
-                    at - columns
-                } else {
-                    at
-                }
-            }
-            (Some(at), Key::Down) => {
-                if at + columns <= last {
-                    at + columns
-                } else {
-                    at
-                }
-            }
-            (Some(at), Key::PageUp) => at.saturating_sub(page),
-            (Some(at), Key::PageDown) => (at + page).min(last),
-            (Some(_), Key::Home) => 0,
-            (Some(_), _) => last,
+            (None, Key::End) => count - 1,
+            (None, _) => l.first_in_view(open.scroll, count),
+            (Some(at), key) => l.step(at, count, key),
         };
         let scroll = l.scroll_showing(to, open.scroll.clamp(0.0, l.scroll.max));
         self.with_open(|open| (open.cursor, open.scroll) = (Some(to), scroll));
@@ -1053,6 +1053,7 @@ impl Cx<'_> {
             pending_rename: None,
             selected: Vec::new(),
             anchor: None,
+            sizing: Sizing::default(),
             generation: self.s.generation,
         });
         self.reveal_tab(id);
@@ -1339,6 +1340,7 @@ impl Cx<'_> {
                 pending_rename: None,
                 selected: Vec::new(),
                 anchor: None,
+                sizing: Sizing::default(),
                 generation,
             };
         });
@@ -1492,6 +1494,7 @@ impl Cx<'_> {
             return; // An answer for a directory the window has already left.
         }
         let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        let mosaic = self.s.behavior.view == ViewMode::Mosaic;
         self.with_open(|open| {
             open.dying.clear();
             open.total = total;
@@ -1509,13 +1512,138 @@ impl Cx<'_> {
                     // What is picked stays picked for as long as it is there.
                     open.selected.retain(|name| entries.iter().any(|e| &e.name == name));
                     open.anchor = open.anchor.filter(|at| *at < entries.len());
+                    if mosaic {
+                        // A picture that has not changed keeps the size read for it.
+                        keep_sizes(open.listing.entries(), &mut entries);
+                    }
+                    open.sizing.upto = 0;
                     open.listing = Listing::Ready(entries);
                 }
                 Err(failure) => open.listing = Listing::Failed(failure),
             }
         });
+        self.shape_entries();
         let info = view::flyout::scroll_info(self.s, self.measure);
         self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+    }
+
+    /// In the wall of pictures every entry on show carries the shape of its tile: its
+    /// picture's own, or one plain shape for all where no pictures are shown.
+    fn shape_entries(&mut self) {
+        if self.s.behavior.view == ViewMode::Mosaic {
+            let pictured = self.s.behavior.thumbnails;
+            let shape = |entry: &Entry| if pictured { entry.shape() } else { SHAPE_PLAIN };
+            self.with_open(|open| open.shown_mut().iter_mut().for_each(|entry| entry.wall = shape(entry)));
+        }
+    }
+
+    /// Ctrl with the wheel over a wall of pictures: a column fewer brings the pictures
+    /// closer, a column more sets them further off. What was at the top stays there.
+    fn zoom_wall(&mut self, closer: bool) {
+        if self.s.behavior.view != ViewMode::Mosaic || self.s.open.is_none() {
+            return;
+        }
+        let now = self.s.behavior.mosaic_columns;
+        let wanted = MosaicColumns::new(i64::from(now.get()) + if closer { -1 } else { 1 });
+        if wanted == now {
+            return;
+        }
+        let held = self.tile_at_the_top();
+        self.s.behavior.mosaic_columns = wanted;
+        if let Some((index, below_top)) = held
+            && let Some(l) = view::flyout::layout(self.s, self.measure)
+            && let Some(tile) = l.wall.as_ref().and_then(|wall| wall.placed.get(index))
+        {
+            let scroll = (tile.top - below_top).clamp(0.0, l.scroll.max);
+            self.with_open(|open| open.scroll = scroll);
+        }
+        let info = view::flyout::scroll_info(self.s, self.measure);
+        self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+        self.save();
+    }
+
+    /// The wall of pictures needs the size of every picture in it. The sizes are read
+    /// from the heads of the files, away from the interface, a batch at a time from the
+    /// top down: the next batch is asked for when the last has been answered. Called
+    /// after every change; it costs nothing once all sizes are in.
+    fn ask_for_sizes(&mut self) {
+        if self.s.behavior.view != ViewMode::Mosaic || !self.s.behavior.thumbnails {
+            return;
+        }
+        let Some(dir) = self.s.open_dir() else { return };
+        let Some(open) = self.s.open.as_mut() else { return };
+        let on_show = (open.searched(), open.shown().len());
+        if open.sizing.of != on_show {
+            (open.sizing.of, open.sizing.upto) = (on_show, 0);
+        }
+        if open.sizing.asked {
+            return;
+        }
+        let shown = open.shown();
+        let upto = shown[open.sizing.upto.min(shown.len())..]
+            .iter()
+            .position(Entry::awaits_its_size)
+            .map_or(shown.len(), |more| open.sizing.upto + more);
+        let unread = shown[upto..].iter().filter(|entry| entry.awaits_its_size());
+        let wanted: Vec<(String, u32)> = unread.take(SIZES_AT_ONCE).map(|entry| (entry.name.clone(), entry.attributes)).collect();
+        open.sizing.upto = upto;
+        if !wanted.is_empty() {
+            open.sizing.asked = true;
+            self.out.push(Effect::ReadSizes { dir, wanted });
+        }
+    }
+
+    /// A batch of sizes has been read. The tiles of those pictures take their true
+    /// shape, and what was at the top of the window stays there: tiles above it that
+    /// grow or shrink push the wall down or pull it up, and the window follows.
+    fn sized(&mut self, dir: &Path, sizes: Vec<(String, (u32, u32))>) {
+        if self.s.open_dir().as_deref() != Some(dir) {
+            return; // An answer for a directory the window has already left.
+        }
+        let held = self.tile_at_the_top();
+        self.with_open(|open| {
+            open.sizing.asked = false;
+            // The answers come in the order they were asked in, which is the order of
+            // the entries: one walk through both. What has been put in another order
+            // since is found by its name.
+            let mut answers = sizes.into_iter().peekable();
+            for entry in open.shown_mut().iter_mut() {
+                if answers.peek().is_some_and(|(name, _)| *name == entry.name) {
+                    let size = answers.next().map_or(NO_SIZE, |(_, size)| size);
+                    entry.pixels = if size.0 > 0 && size.1 > 0 { size } else { NO_SIZE };
+                }
+            }
+            let rest: std::collections::HashMap<String, (u32, u32)> = answers.collect();
+            if !rest.is_empty() {
+                for entry in open.shown_mut().iter_mut().filter(|entry| entry.awaits_its_size()) {
+                    if let Some(size) = rest.get(&entry.name) {
+                        entry.pixels = if size.0 > 0 && size.1 > 0 { *size } else { NO_SIZE };
+                    }
+                }
+            }
+        });
+        self.shape_entries();
+        if let Some((index, below_top)) = held
+            && let Some(l) = view::flyout::layout(self.s, self.measure)
+            && let Some(tile) = l.wall.as_ref().and_then(|wall| wall.placed.get(index))
+        {
+            let scroll = (tile.top - below_top).clamp(0.0, l.scroll.max);
+            self.with_open(|open| open.scroll = scroll);
+        }
+        let info = view::flyout::scroll_info(self.s, self.measure);
+        self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+    }
+
+    /// The tile a scrolled wall is held by while it changes: the first that begins in
+    /// view, and how far below the top of what shows it begins. A tile that begins above
+    /// and only reaches in would do worse: growing, it would push what is looked at down.
+    fn tile_at_the_top(&self) -> Option<(usize, f32)> {
+        let open = self.s.open.as_ref().filter(|open| open.scroll > 0.0)?;
+        let l = view::flyout::layout(self.s, self.measure)?;
+        let (wall, scroll) = (l.wall.as_ref()?, open.scroll.clamp(0.0, l.scroll.max));
+        let begins_in_view = wall.first_from(scroll).filter(|at| wall.placed[*at].top < scroll + l.grid.h);
+        let index = begins_in_view.or_else(|| wall.near(scroll, scroll + 1.0).find(|at| wall.placed[*at].bottom() > scroll))?;
+        Some((index, wall.placed[index].top - scroll))
     }
 
     fn fs_done(&mut self, result: Result<FsOutcome, Failure>) {
@@ -1725,7 +1853,8 @@ impl Cx<'_> {
             sort_entries(&mut entries, sort.0, sort.1);
             search.found = Some(entries);
             // What was picked among other entries is not among these.
-            self.with_open(|open| (open.selected, open.anchor) = (Vec::new(), None));
+            self.with_open(|open| (open.selected, open.anchor, open.sizing.upto) = (Vec::new(), None, 0));
+            self.shape_entries();
         }
     }
 
@@ -1882,7 +2011,8 @@ impl Cx<'_> {
             }
             MenuAction::SetView(view) => {
                 self.s.behavior.view = view;
-                self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
+                self.with_open(|open| (open.scroll, open.cursor, open.sizing.upto) = (0.0, None, 0));
+                self.shape_entries();
                 self.save();
             }
             MenuAction::SetLanguage(language) => {
@@ -2119,7 +2249,12 @@ impl Cx<'_> {
             SwitchKey::DragReorder => self.flip_behavior(|b| b.drag_reorder = !b.drag_reorder),
             SwitchKey::Tooltips => self.flip_behavior(|b| b.tooltips = !b.tooltips),
             SwitchKey::Shorten => self.flip_behavior(|b| b.shorten = !b.shorten),
-            SwitchKey::Thumbnails => self.flip_behavior(|b| b.thumbnails = !b.thumbnails),
+            SwitchKey::Thumbnails => {
+                self.flip_behavior(|b| b.thumbnails = !b.thumbnails);
+                // A wall of pictures is laid by them; without them it is laid plainly.
+                self.with_open(|open| open.sizing.upto = 0);
+                self.shape_entries();
+            }
             SwitchKey::CheckUpdates => {
                 self.flip_behavior(|b| b.check_updates = !b.check_updates);
                 self.look_for_update(false);

@@ -179,6 +179,7 @@ pub const RU: Strings = Strings {
     view_icons: "Значки",
     view_large: "Крупные значки",
     view_details: "Таблица",
+    view_mosaic: "Мозаика",
     view_button: "Кнопка вида",
     sort_by: "Сортировка",
     sort_name: "Имя",

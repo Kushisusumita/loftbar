@@ -10,10 +10,11 @@ use crate::model::{Entry, Folder};
 use crate::names::split_ext;
 use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, DropInto, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
 use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
-use crate::state::{AppState, Ask, Listing, OpenFolder, Surface};
+use crate::state::{AppState, Ask, Key, Listing, OpenFolder, Surface};
 use crate::target::Target;
 use crate::update::{MoveBlock, move_block};
 use crate::view::{Frame, PANEL_GAP, Pill, SCREEN_MARGIN, panel, scroll_bar, text_button};
+use crate::wall::Wall;
 
 const PAD: f32 = 14.0;
 const HEADER: f32 = 36.0;
@@ -54,6 +55,21 @@ const CRUMB_END: f32 = 8.0;
 const CURRENT_MIN: f32 = 96.0;
 /// How far below the top of its tile a picture begins.
 const PICTURE_TOP: f32 = 4.0;
+/// The wall of pictures: the least a column is ever wide, the corners of a tile, the
+/// most of the window's height the wall takes, and the least the window is wide.
+const MOSAIC_COLUMN_LEAST: f32 = 64.0;
+const MOSAIC_RADIUS: f32 = 7.0;
+const MOSAIC_MAX_H: f32 = 540.0;
+const MOSAIC_WIDTH: f32 = 724.0;
+/// The strip a picture's name is written on while the pointer is over it.
+const MOSAIC_NAME_H: f32 = 26.0;
+/// The shapes of the tiles that stand in while a directory is being read, over and
+/// over, and how many of them are laid at the most.
+const STAND_INS: [u16; 9] = [1300, 760, 1000, 1480, 620, 1150, 880, 1640, 700];
+const STAND_INS_MOST: usize = 40;
+/// A wall is not shown before the pictures at its top have told their sizes, so that
+/// it does not shift under the eye. This many entries count as its top.
+const WALL_TOP: usize = 48;
 const CRUMB: TextStyle = TextStyle::new(14.0, Weight::Regular);
 /// The folder a found entry lies in, under its name.
 const PLACE: TextStyle = TextStyle::new(11.0, Weight::Regular);
@@ -70,23 +86,74 @@ pub struct FlyoutLayout {
     pub scroll: ScrollInfo,
     /// From the top of one row of tiles to the top of the next.
     pub pitch: f32,
+    /// Where every tile stands when the entries are laid as a wall of pictures.
+    pub wall: Option<Wall>,
     dialog: Option<Rect>,
 }
 
 impl FlyoutLayout {
-    /// The tile of the entry at `index`, in the window, at the given scroll.
-    pub fn tile(&self, index: usize, scroll: f32) -> Rect {
-        let (row, column) = (index / self.columns.max(1), index % self.columns.max(1));
-        let x = self.grid.x + column as f32 * (self.column_w + TILE_GAP);
-        Rect::new(x, self.grid.y + row as f32 * self.pitch - scroll, self.column_w, self.pitch - TILE_GAP)
+    /// From the top of what is laid out to the top and the bottom of the tile at `index`.
+    fn span(&self, index: usize) -> (f32, f32) {
+        match self.wall.as_ref().map(|wall| wall.placed.get(index)) {
+            Some(Some(tile)) => (tile.top, tile.bottom()),
+            Some(None) => (0.0, 0.0),
+            None => {
+                let top = (index / self.columns.max(1)) as f32 * self.pitch;
+                (top, top + self.pitch - TILE_GAP)
+            }
+        }
     }
 
-    /// The scroll nearest to `scroll` at which the entry at `index` is wholly in view.
+    /// The tile of the entry at `index`, in the window, at the given scroll.
+    pub fn tile(&self, index: usize, scroll: f32) -> Rect {
+        let column = match &self.wall {
+            Some(wall) => wall.placed.get(index).map_or(0, |tile| usize::from(tile.column)),
+            None => index % self.columns.max(1),
+        };
+        let (top, bottom) = self.span(index);
+        let x = self.grid.x + column as f32 * (self.column_w + TILE_GAP);
+        Rect::new(x, self.grid.y + top - scroll, self.column_w, bottom - top)
+    }
+
+    /// The scroll nearest to `scroll` at which the entry at `index` is wholly in view,
+    /// or as much of it as the window holds, from its top.
     pub fn scroll_showing(&self, index: usize, scroll: f32) -> f32 {
-        let top = (index / self.columns.max(1)) as f32 * self.pitch;
-        let bottom = top + self.pitch - TILE_GAP;
-        let wanted = if top < scroll { top } else { scroll.max(bottom - self.grid.h) };
+        let (top, bottom) = self.span(index);
+        let wanted = if top < scroll { top } else { scroll.max(bottom - self.grid.h).min(top) };
         wanted.clamp(0.0, self.scroll.max)
+    }
+
+    /// The entry the keyboard goes to from the one at `index`, of `count`, when an
+    /// arrow or a paging key is pressed. In rows it moves by rows; in a wall of
+    /// pictures up and down keep to the column.
+    pub fn step(&self, index: usize, count: usize, key: Key) -> usize {
+        let (last, columns) = (count.saturating_sub(1), self.columns.max(1));
+        let at = index.min(last);
+        let page_rows = (self.grid.h / self.pitch.max(1.0)).floor().max(1.0) as usize;
+        match (key, &self.wall) {
+            (Key::Left, _) => at.saturating_sub(1),
+            (Key::Right, _) => (at + 1).min(last),
+            (Key::Home, _) => 0,
+            (Key::End, _) => last,
+            (Key::Up, Some(wall)) => wall.above(at).unwrap_or(at),
+            (Key::Down, Some(wall)) => wall.below(at).unwrap_or(at),
+            (Key::PageUp, Some(wall)) => wall.a_page_from(at, self.grid.h, false).unwrap_or(at),
+            (Key::PageDown, Some(wall)) => wall.a_page_from(at, self.grid.h, true).unwrap_or(at).min(last),
+            (Key::Up, None) if at >= columns => at - columns,
+            (Key::Down, None) if at + columns <= last => at + columns,
+            (Key::PageUp, None) => at.saturating_sub(page_rows * columns),
+            (Key::PageDown, None) => (at + page_rows * columns).min(last),
+            _ => at,
+        }
+    }
+
+    /// The first entry that begins in view at `scroll`, of `count`.
+    pub fn first_in_view(&self, scroll: f32, count: usize) -> usize {
+        let first = match &self.wall {
+            Some(wall) => wall.first_from(scroll).unwrap_or(0),
+            None => ((scroll / self.pitch.max(1.0)).ceil() as usize) * self.columns.max(1),
+        };
+        first.min(count.saturating_sub(1))
     }
 }
 
@@ -109,6 +176,39 @@ struct Tiling {
     max_h: f32,
     /// One entry to a line, as wide as the window.
     lines: bool,
+    /// Pictures laid as a wall: every tile as tall as its picture makes it.
+    wall: bool,
+}
+
+/// Whether a wall of pictures is not to be shown yet: of the pictures at its top that
+/// tell their sizes, none has been read. A wall is laid by those sizes; shown before
+/// them, it would shift as they came in. What is read a moment later, for a picture
+/// that turned up in a folder already on show, shifts only that picture.
+fn wall_waits(s: &AppState, open: &OpenFolder) -> bool {
+    // Where no pictures are shown, no sizes are read and there is nothing to wait for.
+    if !s.behavior.thumbnails {
+        return false;
+    }
+    let mut top = open.shown().iter().take(WALL_TOP).filter(|entry| entry.tells_its_size()).peekable();
+    top.peek().is_some() && top.all(|entry| entry.pixels == (0, 0))
+}
+
+/// The side of the square a picture of `pixels` has to be fitted into for it to cover
+/// `tile` both ways. A picture in the tile's own proportions needs the tile's longer
+/// side; a strip that shows only its middle needs more, for its short side to reach
+/// across. A picture of unknown size is taken to have the tile's proportions.
+fn covering(pixels: (u32, u32), tile: Rect) -> f32 {
+    let longer = tile.w.max(tile.h);
+    if pixels.0 == 0 || pixels.1 == 0 {
+        return longer;
+    }
+    let tall = pixels.1 as f32 / pixels.0 as f32;
+    (tile.w * tall.max(1.0)).max(tile.h * (1.0 / tall).max(1.0)).max(longer).ceil()
+}
+
+/// How tall the tile of an entry stands in the wall, in thousandths of its width.
+fn shape_of(entry: &Entry) -> u16 {
+    if entry.wall != 0 { entry.wall } else { entry.shape() }
 }
 
 fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
@@ -123,6 +223,7 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
             picture: THUMBNAIL,
             max_h: GRID_MAX_H,
             lines: false,
+            wall: false,
         },
         ViewMode::Large => Tiling {
             min_column: 132.0,
@@ -132,10 +233,23 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
             picture: LARGE_PICTURE,
             max_h: 412.0,
             lines: false,
+            wall: false,
         },
         ViewMode::Details => {
-            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true }
+            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true, wall: false }
         }
+        // The height of a tile is its picture's own; what is not a picture shows its
+        // icon in a tile of one shape.
+        ViewMode::Mosaic => Tiling {
+            min_column: MOSAIC_COLUMN_LEAST,
+            height: MOSAIC_COLUMN_LEAST,
+            icon: 40.0,
+            glyph: 36.0,
+            picture: 0.0,
+            max_h: MOSAIC_MAX_H,
+            lines: false,
+            wall: true,
+        },
     }
 }
 
@@ -198,11 +312,20 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
         ViewMode::Icons if count <= WIDE_FROM => MIN_WIDTH,
         ViewMode::Icons | ViewMode::Large => WIDE_MIN_WIDTH,
         ViewMode::Details => DETAILS_WIDTH,
+        ViewMode::Mosaic => MOSAIC_WIDTH,
     };
     let vertical = pl.vertical;
     let width = if vertical { min_w } else { tab.w.max(min_w) }.min(s.screen.w - 2.0 * SCREEN_MARGIN);
     let inner = width - 2.0 * PAD;
-    let columns = if kind.lines { 1 } else { (((inner + TILE_GAP) / (kind.min_column + TILE_GAP)).floor() as usize).max(1) };
+    let columns = if kind.lines {
+        1
+    } else if kind.wall {
+        // As many as were chosen, for as long as a column keeps a width worth looking at.
+        let most = (((inner + TILE_GAP) / (MOSAIC_COLUMN_LEAST + TILE_GAP)).floor() as usize).max(1);
+        usize::from(s.behavior.mosaic_columns.get()).min(most)
+    } else {
+        (((inner + TILE_GAP) / (kind.min_column + TILE_GAP)).floor() as usize).max(1)
+    };
     let column_w = (inner - TILE_GAP * (columns as f32 - 1.0)) / columns as f32;
 
     let (x, y) = match s.look.position {
@@ -217,7 +340,16 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     };
     let x = x.clamp(SCREEN_MARGIN, (s.screen.w - SCREEN_MARGIN - width).max(SCREEN_MARGIN));
 
-    let content = grid_height(count, columns, kind.height);
+    // A wall is laid from what is on show; while that is still on its way, from tiles
+    // that stand in for it, so that the window has the room it will need.
+    let wall = kind.wall.then(|| {
+        if loading || searching.is_some() || wall_waits(s, open) {
+            Wall::lay(STAND_INS.iter().copied().cycle().take(count.min(STAND_INS_MOST)), columns, column_w, TILE_GAP)
+        } else {
+            Wall::lay(open.shown().iter().map(shape_of), columns, column_w, TILE_GAP)
+        }
+    });
+    let content = wall.as_ref().map_or_else(|| grid_height(count, columns, kind.height), |wall| wall.height);
     // A table has the titles of its columns over it.
     let body_top = PAD + HEADER + HEADER_GAP + if kind.lines && count > 0 { TITLES_H } else { 0.0 };
     let tail = if s.moving.is_some() { 10.0 + MOVE_BAR } else { 0.0 } + STATUS_GAP + STATUS_H + BOTTOM_PAD;
@@ -238,6 +370,7 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
         grid: Rect::new(PAD, body_top, inner, viewport),
         scroll: ScrollInfo { max: (content - viewport).max(0.0), page: viewport },
         pitch: kind.height + TILE_GAP,
+        wall,
         dialog,
     })
 }
@@ -289,14 +422,21 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     if kind.lines && l.grid.y > PAD + HEADER + HEADER_GAP {
         titles(&mut b, s, &l);
     }
+    // The entries themselves: in rows, in lines, or as a wall of pictures, which waits
+    // behind its stand-ins until the pictures at its top have told their sizes.
+    let tiles = |b: &mut Builder| match &l.wall {
+        Some(_) if wall_waits(s, open) => skeleton(b, open, &l, kind),
+        Some(wall) => mosaic(b, s, open, folder, &l, wall),
+        None => grid(b, s, open, folder, &l),
+    };
     match (&open.search, &open.listing) {
         (Some(search), _) if open.searched() && search.found.is_none() => note(&mut b, &l, t.searching),
         (Some(_), _) if open.searched() && open.shown().is_empty() => note(&mut b, &l, t.found_none),
-        (Some(_), _) if open.searched() => grid(&mut b, s, open, folder, &l),
+        (Some(_), _) if open.searched() => tiles(&mut b),
         (_, Listing::Ready(entries)) if entries.is_empty() => note(&mut b, &l, t.folder_empty),
         (_, Listing::Failed(failure)) => note(&mut b, &l, &failure.text(t)),
         (_, Listing::Loading) => skeleton(&mut b, open, &l, kind),
-        (_, Listing::Ready(_)) => grid(&mut b, s, open, folder, &l),
+        (_, Listing::Ready(_)) => tiles(&mut b),
     }
     status(&mut b, s, open, &l);
     if s.moving.is_some() {
@@ -461,6 +601,18 @@ fn titles(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
 fn skeleton(b: &mut Builder, open: &OpenFolder, l: &FlyoutLayout, kind: Tiling) {
     let pal = b.pal;
     let clip = b.clip(l.grid);
+    if let Some(wall) = &l.wall {
+        // A wall of blocks in the shapes pictures come in: what is on its way will
+        // stand like this.
+        for index in wall.near(0.0, l.grid.h) {
+            let rect = l.tile(index, 0.0);
+            let key = Target::Deco(30_000 + index as u16);
+            b.begin_group(&key, rect, Some(clip)).enter = Some(Enter::Rise { delay_ms: 160 });
+            b.part(&key, rect, Paint::Fill { color: pal.well, radius: MOSAIC_RADIUS }).pulse = true;
+            b.end_group();
+        }
+        return;
+    }
     let shown = (((l.grid.h + TILE_GAP) / l.pitch).ceil() as usize * l.columns).min(open.expected);
     for index in 0..shown {
         let rect = l.tile(index, 0.0);
@@ -489,6 +641,149 @@ fn note(b: &mut Builder, l: &FlyoutLayout, text: &str) {
     let size = b.measure.measure(text, BODY, Some(rect.w - 16.0));
     let at = Rect::new(rect.x + 8.0, rect.y + ((rect.h - size.h) / 2.0).round(), rect.w - 16.0, size.h.ceil());
     b.deco(at, Paint::Text { text: text.to_owned(), style: BODY, color: fg2, align: HAlign::Center, wrap: true });
+}
+
+/// The entries as a wall of pictures. Only the tiles that show are made, however many
+/// the folder holds: the wall names them without being walked.
+fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &FlyoutLayout, wall: &Wall) {
+    let pal = b.pal;
+    let entries = open.shown();
+    let scroll = open.scroll.clamp(0.0, l.scroll.max);
+    let clip = b.clip(l.grid);
+    let dir = s.open_dir().unwrap_or_default();
+    let carried = s.moving.as_ref();
+    let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none() && s.takes_drops();
+    let kind = tiling(s, open);
+    let radius = MOSAIC_RADIUS;
+    let near = wall.near(scroll, scroll + l.grid.h);
+    let first = near.start;
+
+    for index in near {
+        let Some(entry) = entries.get(index) else { break };
+        let rect = l.tile(index, scroll);
+        if !rect.intersects(&l.grid) {
+            continue;
+        }
+        let target = Target::Item(entry.name.clone());
+        let group = b.begin_group(&target, rect, Some(clip));
+        group.enter = (scroll < 1.0).then(|| Enter::Rise { delay_ms: (index - first).min(10) as u16 * 14 });
+        group.fx = if open.dying.contains(&entry.name) {
+            Some(Fx::Die)
+        } else if open.rename.as_ref().is_some_and(|r| r.name == entry.name && r.error) {
+            Some(Fx::Shake)
+        } else if open.flash.as_deref() == Some(&entry.name) {
+            Some(Fx::Flash)
+        } else {
+            None
+        };
+
+        // While something is being moved, only folders other than itself can be entered.
+        let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
+        let enabled = carried.is_none() || (entry.is_dir() && !itself);
+        let fade = if enabled { 1.0 } else { 0.4 };
+        let path = dir.join(&entry.name);
+        let icon = s.icon_of(&dir, entry, folder.icon);
+        let renamed = open.rename.as_ref().filter(|r| r.name == entry.name);
+
+        let pictured = s.behavior.thumbnails && entry.is_picture();
+        if pictured {
+            // The picture is the tile: it fills it to the edges.
+            let fetch = covering(entry.pixels, rect);
+            b.part(&target, rect, Paint::Picture { path: path.clone(), fallback: icon, color: pal.fg3, radius, fetch }).opacity = fade;
+        } else {
+            // What is not a picture keeps its place in the wall on a quiet ground, with
+            // the icon it has everywhere else and its name under it.
+            b.part(&target, rect, Paint::Fill { color: pal.well, radius }).opacity = fade;
+            let side = if entry.is_dir() && s.picture_of(&dir, entry).is_none() { kind.glyph } else { kind.icon };
+            let run = side + 6.0 + SMALL.line();
+            let top = rect.y + ((rect.h - run) / 2.0).round();
+            let glyph = Rect::new(rect.x + ((rect.w - side) / 2.0).round(), top, side, side);
+            let picture = match (s.picture_of(&dir, entry), entry.is_dir()) {
+                (Some(worn), _) => Paint::FileIcon { path: worn, fallback: icon, color: pal.icon, thumb: true },
+                (None, true) => Paint::Icon { icon, color: pal.icon, stroke: 1.5 },
+                (None, false) => Paint::FileIcon { path: path.clone(), fallback: icon, color: pal.fg3, thumb: false },
+            };
+            let lifts = enabled && !matches!(picture, Paint::FileIcon { thumb: true, .. });
+            let drawn = b.part(&target, glyph, picture);
+            (drawn.opacity, drawn.hover) = (fade, lifts.then(|| (target.clone(), HoverKind::Lift)));
+            if renamed.is_none() {
+                let caption = Rect::new(rect.x + 6.0, top + side + 6.0, rect.w - 12.0, SMALL.line());
+                let name = Paint::Text { text: entry.label().to_owned(), style: SMALL, color: pal.fg, align: HAlign::Center, wrap: false };
+                b.part(&target, caption, name).opacity = fade;
+            }
+        }
+
+        if let Some(rename) = renamed {
+            // The name is typed in a field along the bottom of the tile.
+            let field = Rect::new(rect.x + 4.0, rect.bottom() - 28.0, rect.w - 8.0, 24.0);
+            let border = if rename.error { pal.danger } else { pal.accent_fill };
+            b.set_edit(EditSlot {
+                rect: field,
+                text: rename.value.clone(),
+                style: SMALL,
+                centered: true,
+                fg: pal.fg,
+                bg: pal.field(),
+                border,
+                select: pal.accent_fill,
+                on_select: pal.on_accent,
+            });
+            b.end_group();
+            continue;
+        }
+
+        if open.selected.contains(&entry.name) {
+            // Picked out: the accent lies over it and runs round it.
+            b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius });
+            b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius, width: 2.0 });
+        }
+        // A folder takes in the files that are let go over it, unless it is among them.
+        if entry.is_dir() && settled && !open.dying.contains(&entry.name) && s.takes(&path) {
+            b.drop_spot(&target, rect, Some(clip), DropInto::Dir(path));
+        }
+        if s.dropping_on(Surface::Flyout) == Some(&target) {
+            b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius });
+            b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius, width: 1.5 });
+        }
+        if open.cursor == Some(index) {
+            // The entry the keyboard is on: a ring, so that the picture stays as it is.
+            b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.fg, radius, width: 2.0 });
+        }
+        if enabled {
+            b.button(&target, rect, radius, false, Some(clip));
+            if let Some(hit) = b.last_hit() {
+                hit.grab = settled && !open.dying.contains(&entry.name);
+            }
+        }
+        if pictured && enabled {
+            // A picture says its name while the pointer is on it, on a strip of its own.
+            let strip = Rect::new(rect.x + 4.0, rect.bottom() - MOSAIC_NAME_H - 4.0, rect.w - 8.0, MOSAIC_NAME_H);
+            if strip.y > rect.y + 4.0 {
+                let shows = Some((target.clone(), HoverKind::Highlight));
+                b.part(&target, strip, Paint::Fill { color: Rgba::BLACK.alpha(0.62), radius: 6.0 }).hover = shows.clone();
+                let words =
+                    Paint::Text { text: entry.label().to_owned(), style: SMALL, color: Rgba::WHITE, align: HAlign::Center, wrap: false };
+                let line = Rect::new(strip.x + 6.0, strip.y + ((strip.h - SMALL.line()) / 2.0).round(), strip.w - 12.0, SMALL.line());
+                b.part(&target, line, words).hover = shows;
+            }
+        }
+        if carried.is_none() {
+            // The "more" button shows while the tile is hovered and counts as part of it.
+            // Over a picture it needs a ground of its own to be seen on.
+            let more = Target::ItemMore(entry.name.clone());
+            let spot = Rect::new(rect.right() - 28.0, rect.y + 4.0, 24.0, 24.0);
+            let shows = Some((target.clone(), HoverKind::Highlight));
+            b.part(&more, spot, Paint::Fill { color: Rgba::BLACK.alpha(0.5), radius: 12.0 }).hover = shows.clone();
+            b.button(&more, spot, 12.0, false, Some(clip));
+            if let Some(hit) = b.last_hit() {
+                hit.parent = Some(target.clone());
+            }
+            b.part(&more, spot.inset(4.0, 4.0), Paint::Icon { icon: Icon::More, color: Rgba::WHITE, stroke: 2.6 }).hover = shows;
+        }
+        b.end_group();
+    }
+
+    scroll_bar(b, Surface::Flyout, l.grid, scroll, l.scroll);
 }
 
 fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &FlyoutLayout) {
@@ -799,6 +1094,7 @@ mod tests {
             dying: Vec::new(),
             selected: Vec::new(),
             anchor: None,
+            sizing: Default::default(),
             flash: None,
             search: None,
             expected: 0,
@@ -1054,6 +1350,7 @@ mod search_tests {
             dying: Vec::new(),
             selected: Vec::new(),
             anchor: None,
+            sizing: Default::default(),
             search: Some(Search { query: query.into(), typing: false, found, keep: 0 }),
             expected: 0,
             cursor: None,

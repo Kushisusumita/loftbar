@@ -386,7 +386,9 @@ extern "system" fn surface_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let notches = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
             // Wheel messages carry screen coordinates; the surface does not need them.
-            dispatch(Event::Mouse { window: id, kind: MouseKind::Wheel(notches), x: 0, y: 0, mods: Mods::default() });
+            // The keys held with the turn come with it, as they do with a click.
+            let mods = Mods { ctrl: wparam.0 & MK_CONTROL != 0, shift: wparam.0 & MK_SHIFT != 0, alt: held().alt };
+            dispatch(Event::Mouse { window: id, kind: MouseKind::Wheel(notches), x: 0, y: 0, mods });
             LRESULT(0)
         }
         // A key the interface knows is its own. Any other goes on to Windows, which

@@ -688,6 +688,7 @@ mod tests {
             dying: Vec::new(),
             selected: Vec::new(),
             anchor: None,
+            sizing: Default::default(),
             flash: None,
             search: None,
             expected: 0,
