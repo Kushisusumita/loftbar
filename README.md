@@ -65,9 +65,11 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
   when it was opened. A panel folder whose directory was renamed or moved on its drive is followed
   there, by whatever program it was moved. One whose directory has been deleted leaves the panel and
   the list; one on a drive that is not connected waits for the drive.
-- **Find and sort.** Search a folder and everything below it as you type; sort the way File Explorer
-  does: by name, date modified, type, size, date created, extension, attributes or the dimensions of
-  pictures, either way round.
+- **Find and sort.** Search a folder and everything below it as you type, and get the answer at once:
+  the names are read one time, kept ready, and kept true by the change journal of NTFS itself, which
+  says where something changed, so nothing is walked twice. No administrator rights are asked for.
+  Sort the way File Explorer does: by name, date modified, type, size, date created, extension,
+  attributes or the dimensions of pictures, either way round.
 - **Make it yours.** Drag folders along the panel to reorder them, drop a folder (or a file, for the
   folder it lies in) on a free spot of the panel to add it, pick one of nearly two hundred icons
   for any folder or give it a picture of your own (an image, or the icon of a program). The buttons of

@@ -821,6 +821,10 @@ impl Cx<'_> {
             let search = open.search.get_or_insert_with(|| Search { keep: on_show, ..Search::default() });
             search.typing = true;
         });
+        // The names below the folder are read while the first letters are typed.
+        if let Some(dir) = self.s.open_dir() {
+            self.out.push(Effect::PrepareSearch(dir));
+        }
     }
 
     /// Up one level; the keyboard lands on the folder that was left.

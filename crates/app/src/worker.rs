@@ -11,9 +11,10 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use loftbar_core::config::{Config, SortBy};
 use loftbar_core::model::{DirId, Entry, TabId};
@@ -23,6 +24,7 @@ use loftbar_platform::{IconBitmap, IconKey, IconRequest};
 
 use crate::files::{self, write_atomically};
 use crate::fonts;
+use crate::index;
 use crate::log;
 use crate::paths::Paths;
 use crate::update::{self, Swap, UpdateError};
@@ -44,6 +46,11 @@ pub enum Job {
         hidden: bool,
     },
     StopSearch,
+    /// Get the names below `dir` ready: a search is about to be typed there.
+    Index {
+        dir: PathBuf,
+        hidden: bool,
+    },
     /// Read the width and height of pictures below `dir` from the heads of their files:
     /// each named as it lies there, with the attributes Windows keeps for it.
     Sizes {
@@ -85,6 +92,17 @@ pub enum Job {
     FetchFont(String),
     InstallUpdate(Manifest),
 }
+
+/// What the thread that searches is asked for.
+enum Sought {
+    /// What `query` finds below `dir`; `turn` tells whether anyone still waits for it.
+    Find { turn: u64, dir: PathBuf, query: String, hidden: bool },
+    /// The names below `dir`, read before anything is asked.
+    Ready { dir: PathBuf, hidden: bool },
+}
+
+/// How long the names of searched folders are kept after the last search.
+const SEARCH_REST: Duration = Duration::from_secs(600);
 
 #[derive(Debug, PartialEq)]
 pub enum Done {
@@ -211,7 +229,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<
 pub struct Worker {
     files: Option<Sender<Job>>,
     icons: Arc<IconQueue>,
-    searches: Option<Sender<(u64, PathBuf, String, bool)>>,
+    searches: Option<Sender<Sought>>,
     /// The number of the search last asked for. One that finds a later number here
     /// has been given up, and stops.
     search_turn: Arc<AtomicU64>,
@@ -267,14 +285,24 @@ impl Worker {
             })
             .collect();
 
-        let (searches, search_jobs) = channel::<(u64, PathBuf, String, bool)>();
+        let (searches, search_jobs) = channel::<Sought>();
         let search_turn = Arc::new(AtomicU64::new(0));
         let (report, latest) = (reporter.clone(), search_turn.clone());
         let search_thread = spawn("loftbar-search", move || {
-            for (turn, dir, query, hidden) in search_jobs {
-                let given_up = || latest.load(Ordering::SeqCst) != turn;
-                if let Some(entries) = files::search(&dir, &query, hidden, &given_up) {
-                    report.send(Done::Found { dir, query, entries });
+            // The names of the folders that were searched are kept ready here, and let
+            // go when nobody has searched for a while.
+            let mut kept = index::Kept::default();
+            loop {
+                match search_jobs.recv_timeout(SEARCH_REST) {
+                    Ok(Sought::Find { turn, dir, query, hidden }) => {
+                        let given_up = || latest.load(Ordering::SeqCst) != turn;
+                        if let Some(entries) = kept.search(&dir, &query, hidden, &given_up) {
+                            report.send(Done::Found { dir, query, entries });
+                        }
+                    }
+                    Ok(Sought::Ready { dir, hidden }) => kept.prepare(&dir, hidden),
+                    Err(RecvTimeoutError::Timeout) => kept.clear(),
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
         });
@@ -294,7 +322,10 @@ impl Worker {
             }
             Job::Search { dir, query, hidden } => {
                 let turn = self.search_turn.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = self.searches.as_ref().map(|searches| searches.send((turn, dir, query, hidden)));
+                let _ = self.searches.as_ref().map(|searches| searches.send(Sought::Find { turn, dir, query, hidden }));
+            }
+            Job::Index { dir, hidden } => {
+                let _ = self.searches.as_ref().map(|searches| searches.send(Sought::Ready { dir, hidden }));
             }
             Job::StopSearch => {
                 self.search_turn.fetch_add(1, Ordering::SeqCst);
@@ -409,7 +440,13 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
         Job::Import(path) => Some(Done::Imported(files::read_settings(&path))),
         Job::Dropped(paths) => Some(Done::Folders(files::folders_of(paths))),
         // These have threads of their own; `Worker::send` never routes them here.
-        Job::Icon(_) | Job::Search { .. } | Job::StopSearch | Job::CheckUpdate { .. } | Job::InstallUpdate(_) | Job::FetchFont(_) => None,
+        Job::Icon(_)
+        | Job::Search { .. }
+        | Job::Index { .. }
+        | Job::StopSearch
+        | Job::CheckUpdate { .. }
+        | Job::InstallUpdate(_)
+        | Job::FetchFont(_) => None,
     }
 }
 

@@ -17,6 +17,7 @@ mod fullscreen;
 mod gfx;
 mod handed;
 mod identity;
+mod journal;
 mod net;
 mod package;
 mod render;
@@ -39,7 +40,8 @@ pub use error::{Error, Result};
 pub use fullscreen::{FullscreenApp, desktop_in_front, fullscreen_apps_on};
 pub use gfx::{Gfx, IconBitmap, IconKey, IconRequest};
 pub use handed::shell_at_work;
-pub use identity::{dir_by_id, dir_id};
+pub use identity::{dir_by_id, dir_id, file_id};
+pub use journal::{Journal, Lost};
 pub use net::https_get;
 pub use package::packaged;
 pub use shell::{
