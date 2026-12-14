@@ -146,6 +146,7 @@ pub enum SwitchKey {
     Arrows,
     List,
     AutoHide,
+    DesktopOnly,
     TaskbarAutoHide,
     HoverOpen,
     Motion,

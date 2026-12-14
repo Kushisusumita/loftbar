@@ -389,6 +389,9 @@ pub struct Behavior {
     pub toasts: bool,
     /// The panel keeps off an edge of its monitor that another monitor lies beyond.
     pub mind_monitors: bool,
+    /// The screen edge summons the panel only while the desktop is in front, not while
+    /// a program is being worked in.
+    pub desktop_only: bool,
     pub confirm_delete: bool,
     /// Folders on the panel can be reordered by dragging them.
     pub drag_reorder: bool,
@@ -440,6 +443,7 @@ impl Default for Behavior {
             new_folder_button: true,
             toasts: true,
             mind_monitors: true,
+            desktop_only: false,
             confirm_delete: true,
             drag_reorder: true,
             check_updates: true,

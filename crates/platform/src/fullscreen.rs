@@ -1,6 +1,7 @@
-//! Whether a game, a film or a slide show has a monitor to itself.
+//! Whether a game, a film or a slide show has a monitor to itself, and whether the
+//! desktop is what the user has in front.
 //!
-//! Windows answers a question close to this one (`SHQueryUserNotificationState`), but its
+//! Windows answers a question close to the first (`SHQueryUserNotificationState`), but its
 //! "busy" is not ours to rely on: a user's panel stayed hidden while nothing but the
 //! desktop was in front, and "busy" never says which monitor is taken. So only the two
 //! things Windows alone can know are asked of it, an exclusive-mode game and the user's
@@ -25,6 +26,8 @@ type Bounds = (i32, i32, i32, i32);
 
 /// The classes of the windows the desktop is made of: the icons and the wallpaper.
 const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
+/// The taskbar, on the primary monitor and on the others.
+const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 /// A window lying over this much of a monitor is what the user sees there: whatever is
 /// under it does not have the monitor.
 const HIDES: f32 = 0.8;
@@ -132,6 +135,14 @@ pub fn fullscreen_apps_on(monitors: &[Monitor]) -> Vec<Option<FullscreenApp>> {
         FullscreenApp { id: hwnd.0 as isize, what: format!("a window of class {class}") }
     };
     monitors.iter().map(|monitor| taker(&fronts, monitor.bounds()).map(app)).collect()
+}
+
+/// Whether the desktop, with its taskbar, is what the user has in front: no program's
+/// window is being worked in.
+pub fn desktop_in_front() -> bool {
+    // SAFETY: no arguments; the handle is only looked at.
+    let foreground = unsafe { GetForegroundWindow() };
+    look_at(foreground, foreground).is_none_or(|(front, class)| front.desktop || TASKBAR_CLASSES.contains(&class.as_str()))
 }
 
 /// The windows on screen that are not ours, from the one on top down.

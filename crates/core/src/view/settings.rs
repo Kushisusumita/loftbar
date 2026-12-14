@@ -270,6 +270,8 @@ fn behavior_rows(s: &AppState) -> Vec<Row> {
         heading(t.section_auto_hide),
         switch(t.auto_hide, t.auto_hide_hint, SwitchKey::AutoHide, b.auto_hide).icon(Icon::Hide),
         Row::new(t.reveal_delay, t.reveal_delay_hint, delay).enabled(b.auto_hide).icon(Icon::Timer),
+        // A panel that never hides has no edge to keep closed.
+        switch(t.desktop_only, t.desktop_only_hint, SwitchKey::DesktopOnly, b.desktop_only).enabled(b.auto_hide).icon(Icon::Home),
         switch(t.taskbar_auto_hide, t.windows_setting, SwitchKey::TaskbarAutoHide, s.toggles.taskbar_auto_hide).icon(Icon::Monitor),
         heading(t.section_window),
         switch(t.search_button, "", SwitchKey::SearchButton, b.search_button).icon(Icon::Search),
@@ -1123,6 +1125,17 @@ mod tests {
         assert!(scene(&s).has_hit(&Target::Switch(SwitchKey::AutoUpdate)));
         s.behavior.check_updates = false;
         assert!(!scene(&s).has_hit(&Target::Switch(SwitchKey::AutoUpdate)));
+    }
+
+    #[test]
+    fn keeping_to_the_desktop_is_for_a_panel_that_hides() {
+        let mut s = state(SettingsTab::Behavior);
+        s.screen = Size::new(1440.0, 4000.0);
+        let key = Target::Switch(SwitchKey::DesktopOnly);
+        assert!(!s.behavior.desktop_only, "off unless asked for");
+        assert!(scene(&s).has_hit(&key) && scene(&s).has_text("Только на рабочем столе"));
+        s.behavior.auto_hide = false;
+        assert!(!scene(&s).has_hit(&key), "a panel that never hides has no edge to keep closed");
     }
 
     #[test]
