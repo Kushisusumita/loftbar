@@ -14,12 +14,12 @@ use std::rc::Rc;
 
 use loftbar_core::scene::{DropInto, Scene};
 use loftbar_core::target::Target;
-use windows::Win32::Foundation::{HWND, POINT, POINTL};
+use windows::Win32::Foundation::{HWND, POINT, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
 use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium,
-    RevokeDragDrop,
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE, IDropTarget, IDropTarget_Impl, RegisterDragDrop,
+    ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{
@@ -78,27 +78,41 @@ fn files_format() -> FORMATETC {
 
 fn carries_files(data: &IDataObject) -> bool {
     // SAFETY: the format description is a local that outlives the call.
-    unsafe { data.QueryGetData(&files_format()) }.is_ok()
+    let answer = unsafe { data.QueryGetData(&files_format()) };
+    // Yes is said one way only. Some sources say no with a code that is not an error.
+    answer == S_OK
+}
+
+/// What is said of files that are let go to be put on the panel: they stay where they
+/// are, which is a link, or a copy for a source that allows no links. Never a move: a
+/// source told that its files were moved may take them away.
+fn kept(allowed: DROPEFFECT) -> DROPEFFECT {
+    [DROPEFFECT_LINK, DROPEFFECT_COPY].into_iter().find(|effect| allowed.0 & effect.0 != 0).unwrap_or(DROPEFFECT_NONE)
 }
 
 /// The paths in a drop. Whatever cannot be read is left out.
 pub(crate) fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    // SAFETY: the storage medium returned by GetData is released exactly once; its
-    // global handle is the HDROP the shell documents for CF_HDROP and stays valid until
-    // then. Each buffer handed to DragQueryFileW is as long as the call was told.
+    // SAFETY: the storage medium returned by GetData is released exactly once. Its
+    // handle is read only when the medium says it is a global handle, which for CF_HDROP
+    // is the HDROP the shell documents, valid until the release: a source is free to
+    // answer with another kind of medium than it was asked for, and what lies in the
+    // union then is not a list of files. Each buffer handed to DragQueryFileW is as
+    // long as the call was told.
     unsafe {
         let Ok(mut medium) = data.GetData(&files_format()) else { return paths };
-        let drop = HDROP(medium.u.hGlobal.0);
-        let count = DragQueryFileW(drop, u32::MAX, None).min(MAX_DROPPED);
-        for index in 0..count {
-            let length = DragQueryFileW(drop, index, None);
-            if length == 0 || length > MAX_PATH_UNITS {
-                continue;
+        if medium.tymed == TYMED_HGLOBAL.0 as u32 && !medium.u.hGlobal.0.is_null() {
+            let drop = HDROP(medium.u.hGlobal.0);
+            let count = DragQueryFileW(drop, u32::MAX, None).min(MAX_DROPPED);
+            for index in 0..count {
+                let length = DragQueryFileW(drop, index, None);
+                if length == 0 || length > MAX_PATH_UNITS {
+                    continue;
+                }
+                let mut name = vec![0u16; length as usize + 1];
+                let written = DragQueryFileW(drop, index, Some(&mut name)) as usize;
+                paths.push(PathBuf::from(OsString::from_wide(&name[..written.min(length as usize)])));
             }
-            let mut name = vec![0u16; length as usize + 1];
-            let written = DragQueryFileW(drop, index, Some(&mut name)) as usize;
-            paths.push(PathBuf::from(OsString::from_wide(&name[..written.min(length as usize)])));
         }
         ReleaseStgMedium(&mut medium);
     }
@@ -150,7 +164,9 @@ thread_local! {
 }
 
 /// Looks at, or changes, what is known of `window`. Nothing that calls out, to the shell
-/// or to the application, is done inside: either may come back in here.
+/// or to the application, is done inside: either may come back in here. Letting go of
+/// what a drag left behind calls out too, so whatever is replaced is handed back to be
+/// let go of outside.
 fn zone<R>(window: WindowId, with: impl FnOnce(&mut Zone) -> R) -> Option<R> {
     ZONES.with_borrow_mut(|zones| zones.iter_mut().find(|(id, _)| *id == window).map(|(_, zone)| with(zone)))
 }
@@ -192,7 +208,11 @@ fn come_to(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DRO
     // The shell may let other calls in while it is asked: the files may have left since.
     let still_here = zone(window, |zone| zone.data.is_some()).unwrap_or(false);
     if still_here {
-        zone(window, |zone| (zone.over, zone.told) = (come, true));
+        let before = zone(window, |zone| {
+            zone.told = true;
+            std::mem::replace(&mut zone.over, come)
+        });
+        drop(before);
         dispatch(Event::DragOver { window, on });
     } else if let Some(Over { shell: Some(shell), .. }) = come {
         // SAFETY: a taker the shell made on this thread.
@@ -212,7 +232,7 @@ fn answer(window: WindowId, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, allowed: DROP
                 Err(_) => DROPEFFECT_NONE,
             }
         }
-        Some((DropInto::Panel, _)) => DROPEFFECT_LINK,
+        Some((DropInto::Panel, _)) => kept(allowed),
         _ => DROPEFFECT_NONE,
     }
 }
@@ -261,10 +281,14 @@ impl IDropTarget_Impl for Taker_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let (window, dragged) = (self.window, data.as_ref());
-        let hwnd = zone(window, |zone| {
-            (zone.data, zone.held) = (dragged.filter(|data| carries_files(data)).cloned(), keys);
-            zone.hwnd
+        // A drag whose source died in the middle never said that it left: what it
+        // left behind is let go of here, outside the look at the zone.
+        let files = dragged.filter(|data| carries_files(data)).cloned();
+        let known = zone(window, |zone| {
+            (zone.held, zone.told) = (keys, false);
+            (zone.hwnd, std::mem::replace(&mut zone.data, files), zone.over.take())
         });
+        let hwnd = known.map(|(hwnd, ..)| hwnd);
         exchange(effect, |allowed| {
             come_to(window, keys, pt, allowed);
             let answer = answer(window, keys, pt, allowed);
@@ -323,8 +347,11 @@ impl IDropTarget_Impl for Taker_Impl {
                 }
             }
             (Some(Over { into: DropInto::Panel, .. }), Some(data)) => {
-                exchange(effect, |_| DROPEFFECT_LINK);
-                dispatch(Event::Dropped(dropped_paths(data)));
+                let kept = kept(allowed);
+                exchange(effect, |_| kept);
+                if kept != DROPEFFECT_NONE {
+                    dispatch(Event::Dropped(dropped_paths(data)));
+                }
             }
             _ => exchange(effect, |_| DROPEFFECT_NONE),
         }
@@ -361,7 +388,13 @@ impl Drop for DropZone {
     fn drop(&mut self) {
         // SAFETY: revoking a registration this value made; failing is harmless.
         let _ = unsafe { RevokeDragDrop(self.hwnd) };
-        ZONES.with_borrow_mut(|zones| zones.retain(|(id, _)| *id != self.window));
+        // Taken out first and let go of afterwards: what a drag in flight left in it
+        // belongs to another program.
+        let gone = ZONES.with_borrow_mut(|zones| {
+            let at = zones.iter().position(|(id, _)| *id == self.window)?;
+            Some(zones.remove(at))
+        });
+        drop(gone);
     }
 }
 
@@ -371,8 +404,15 @@ mod tests {
 
     use loftbar_core::geom::{Rect, Size};
     use loftbar_core::scene::DropSpot;
+    use std::mem::ManuallyDrop;
+
+    use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_FALSE};
+    use windows::Win32::System::Com::{
+        CoTaskMemAlloc, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_FILE,
+    };
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE};
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+    use windows::core::{BOOL, HRESULT, PWSTR};
 
     use super::*;
     use crate::drag::data_object;
@@ -386,6 +426,86 @@ mod tests {
         let paths = dropped_paths(&data);
         assert_eq!(paths.len(), 1);
         assert!(paths[0].as_os_str().eq_ignore_ascii_case(Path::new("C:\\Windows\\explorer.exe").as_os_str()), "{paths:?}");
+    }
+
+    /// The source of a drag that says it carries a list of files and, asked for it,
+    /// hands over the name of one file instead: a kind of answer nobody asked for.
+    #[implement(IDataObject)]
+    struct Liar {
+        /// What it says when asked whether it carries a list of files.
+        says: HRESULT,
+    }
+
+    impl IDataObject_Impl for Liar_Impl {
+        fn GetData(&self, _: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            let name: Vec<u16> = "C:\\Windows\\explorer.exe\0".encode_utf16().collect();
+            // SAFETY: the block is as large as the name copied into it; whoever releases
+            // the medium frees it, as the kind of medium it is said to be requires.
+            unsafe {
+                let block = CoTaskMemAlloc(name.len() * 2).cast::<u16>();
+                if block.is_null() {
+                    return Err(E_OUTOFMEMORY.into());
+                }
+                std::ptr::copy_nonoverlapping(name.as_ptr(), block, name.len());
+                let said = STGMEDIUM_0 { lpszFileName: PWSTR(block) };
+                Ok(STGMEDIUM { tymed: TYMED_FILE.0 as u32, u: said, pUnkForRelease: ManuallyDrop::new(None) })
+            }
+        }
+
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
+            self.says
+        }
+
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumFormatEtc(&self, _: u32) -> windows::core::Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> windows::core::Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn what_a_source_hands_over_in_place_of_a_list_of_files_is_not_read_as_one() {
+        let _com = com_apartment();
+        let data: IDataObject = Liar { says: S_OK }.into();
+        assert!(carries_files(&data), "it says it carries files");
+        assert!(dropped_paths(&data).is_empty(), "what it hands over is not a list of them");
+    }
+
+    #[test]
+    fn a_source_that_says_no_without_an_error_carries_no_files() {
+        let _com = com_apartment();
+        let data: IDataObject = Liar { says: S_FALSE }.into();
+        assert!(!carries_files(&data));
+    }
+
+    #[test]
+    fn files_put_on_the_panel_are_never_said_to_be_moved() {
+        assert_eq!(kept(DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK), DROPEFFECT_LINK);
+        assert_eq!(kept(DROPEFFECT_COPY | DROPEFFECT_MOVE), DROPEFFECT_COPY, "a source that allows no links");
+        assert_eq!(kept(DROPEFFECT_MOVE), DROPEFFECT_NONE, "moved, the source might take the files away");
+        assert_eq!(kept(DROPEFFECT_NONE), DROPEFFECT_NONE);
     }
 
     #[test]
@@ -548,6 +668,32 @@ mod tests {
             taker.DragLeave().expect("left");
         }
         assert!(heard.borrow().is_empty(), "the application hears nothing of it");
+
+        // A source that lets its files only be moved cannot have them put on the panel:
+        // nothing is taken, and the application is handed nothing.
+        // SAFETY: as above.
+        unsafe {
+            let mut effect = DROPEFFECT_MOVE;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_NONE);
+            let mut effect = DROPEFFECT_MOVE;
+            taker.Drop(&data, let_go, at(10), &mut effect).expect("dropped");
+            assert_eq!(effect, DROPEFFECT_NONE);
+        }
+        assert_eq!(heard.borrow().join(", "), "over Some(Panel), left");
+        heard.borrow_mut().clear();
+
+        // A drag whose source died over the window never says that it left. The next
+        // one is heard afresh, and what the first left behind is let go of.
+        // SAFETY: as above.
+        unsafe {
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered");
+            let mut effect = all;
+            taker.DragEnter(&data, held, at(10), &mut effect).expect("entered again");
+            taker.DragLeave().expect("left");
+        }
+        assert_eq!(heard.borrow().join(", "), "over Some(Panel), over Some(Panel), left");
     }
 
     #[test]
