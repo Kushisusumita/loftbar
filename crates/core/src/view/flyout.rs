@@ -8,7 +8,7 @@ use crate::icons::Icon;
 use crate::menu::{Crumb, crumbs};
 use crate::model::{Entry, Folder};
 use crate::names::split_ext;
-use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
+use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, DropInto, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
 use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
 use crate::state::{AppState, Ask, Listing, OpenFolder, Surface};
 use crate::target::Target;
@@ -267,6 +267,19 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     let sheen = Rect::new(pal.radius, 0.0, (w - 2.0 * pal.radius).max(0.0), 1.0);
     b.part(&Target::Flyout, sheen, Paint::Fill { color: Rgba::WHITE.alpha(0.16), radius: 0.0 }).glide = true;
     b.hit(Target::Flyout, whole, None);
+    // Files let go on the window go into the directory it shows; over a folder in it,
+    // into that folder. Not while something else is being settled in the window.
+    let takes_files = matches!(open.listing, Listing::Ready(_)) && open.ask.is_none() && open.rename.is_none() && s.moving.is_none();
+    if let Some(dir) = s.open_dir().filter(|_| takes_files) {
+        b.drop_spot(&Target::Flyout, whole, None, DropInto::Dir(dir));
+    }
+    if s.dropping_on(Surface::Flyout) == Some(&Target::Flyout) {
+        // The window lights up along its edge: this is where they would land.
+        let lit = Paint::Stroke { color: pal.accent_fill, radius: (pal.radius - 1.0).max(0.0), width: 2.0 };
+        b.begin_group(&Target::Flyout, whole, None).enter = Some(Enter::Fade);
+        b.part(&Target::Flyout, whole.inset(1.0, 1.0), lit);
+        b.end_group();
+    }
     b.set_generation(open.generation);
 
     let t = s.t();
@@ -484,6 +497,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
     let clip = b.clip(l.grid);
     let dir = s.open_dir().unwrap_or_default();
     let carried = s.moving.as_ref();
+    // Nothing else is being settled in the window: folders can take files in.
+    let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none();
 
     let kind = tiling(s, open);
     let pitch = l.pitch;
@@ -580,6 +595,15 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         if open.selected.contains(&entry.name) {
             // Picked out: the accent lies under it, whatever the pointer does.
             b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
+        }
+        // A folder takes in the files that are let go over it.
+        let path = dir.join(&entry.name);
+        if entry.is_dir() && settled {
+            b.drop_spot(&target, rect, Some(clip), DropInto::Dir(path));
+        }
+        if s.dropping_on(Surface::Flyout) == Some(&target) {
+            b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
+            b.part(&target, rect.inset(1.0, 1.0), Paint::Stroke { color: pal.accent_fill, radius: pal.tile_radius, width: 1.5 });
         }
         if enabled {
             // The entry the keyboard is on is marked the way the open folder is on the panel.

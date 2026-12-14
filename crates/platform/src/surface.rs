@@ -2,7 +2,7 @@
 //! and turns raw pointer events into what the user meant.
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use windows::Win32::Foundation::HWND;
 use windows_numerics::Vector3;
 
 use crate::app::{MouseButton, MouseKind};
+use crate::drop::DropMap;
 use crate::error::Result;
 use crate::gfx::Gfx;
 use crate::render::{EXIT_MS, RESIZE_MS, Renderer, SLIDE_EXIT_MS};
@@ -137,6 +138,8 @@ pub struct Surface {
     last_slide: Option<Slide>,
     /// Out of view and put away: not even its edge strip is on screen.
     deaf: bool,
+    /// Where files can be let go on what is shown now, for whoever answers drags.
+    drops: Rc<RefCell<DropMap>>,
     edge: Position,
     motion: bool,
     /// The rectangle the window was last given, in pixels.
@@ -176,6 +179,7 @@ impl Surface {
             leaving_since: None,
             last_slide: None,
             deaf: false,
+            drops: Rc::default(),
             edge: Position::Top,
             motion: true,
             placed: Cell::new(None),
@@ -310,6 +314,7 @@ impl Surface {
             // come to lie on top of it since it was first shown.
             self.window.show(false);
         }
+        self.drops.borrow_mut().set(&frame.scene, self.monitor.scale);
         self.scene = Some(frame.scene);
         // The content under a resting pointer may have changed.
         let hovered = self.pointer.and_then(|at| self.target_at(at));
@@ -321,6 +326,7 @@ impl Surface {
             return Ok(());
         }
         let shown = self.scene.take();
+        self.drops.borrow_mut().clear();
         let slid = shown.as_ref().is_some_and(|scene| scene.enter == Some(Enter::Slide));
         (self.inside, self.pointer, self.hovered, self.pressed) = (false, None, None, None);
         // A window that is on screen fades away first; the panel has its own slide.
@@ -452,6 +458,11 @@ impl Surface {
     }
 
     // ── Pointer ─────────────────────────────────────────────────────────────────
+
+    /// Where files can be let go on what the surface shows, kept in step with it.
+    pub(crate) fn drops(&self) -> Rc<RefCell<DropMap>> {
+        Rc::clone(&self.drops)
+    }
 
     fn target_at(&self, at: Point) -> Option<Target> {
         if self.presence != Presence::Shown {

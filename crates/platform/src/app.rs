@@ -24,6 +24,7 @@ use windows::core::{PCWSTR, w};
 use crate::edit::EditEvent;
 use crate::error::{Error, Result};
 use loftbar_core::state::{Key, Mods};
+use loftbar_core::target::Target;
 
 use crate::window::{WindowId, belongs_to_this_process};
 
@@ -92,9 +93,17 @@ pub enum Event {
     /// A window that had to shrink has let its ground draw in, and can take its size.
     Settled(WindowId),
     Edit(EditEvent),
-    /// Files are being dragged over a drop zone, or have just left it.
-    DragOver(bool),
-    /// Files and folders were dropped on a drop zone.
+    /// Files are being dragged over a surface: they came onto it, or onto another
+    /// place of it. `on` is the place under them that takes files in, if one does.
+    DragOver {
+        window: WindowId,
+        on: Option<Target>,
+    },
+    /// The files left the surface, or were let go on it.
+    DragLeft {
+        window: WindowId,
+    },
+    /// Files and folders were let go where they are put on the panel.
     Dropped(Vec<PathBuf>),
     /// Another application came to the foreground.
     WentElsewhere,
@@ -141,6 +150,12 @@ pub(crate) fn dispatch(event: Event) {
         });
     }
     DRAINING.set(false);
+}
+
+/// Has `handle` hear the events raised on this thread, in place of an application.
+#[cfg(test)]
+pub(crate) fn listen(handle: impl FnMut(Event) + 'static) {
+    HANDLER.set(Some(Box::new(handle)));
 }
 
 pub(crate) fn main_window() -> HWND {

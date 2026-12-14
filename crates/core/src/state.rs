@@ -52,8 +52,8 @@ pub struct AppState {
     pub(crate) picture_for: Option<IconFor>,
     /// Where other monitors touch the panel's own.
     pub shared_edges: SharedEdges,
-    /// Something from File Explorer is being held over the panel.
-    pub dropping: bool,
+    /// Files are being held over one of the program's windows.
+    pub dropping: Option<DropOver>,
     /// What a tooltip is saying.
     pub tip: Option<Tip>,
     /// What a folder is dragged along is scrolling under it, step by step.
@@ -340,9 +340,20 @@ impl SharedEdges {
     }
 }
 
+/// Files held over a window of the program: from File Explorer, from the desktop, or
+/// out of a folder window of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropOver {
+    pub surface: Surface,
+    /// The place under them that would take them in, if one would.
+    pub on: Option<Target>,
+}
+
 /// What a tooltip says, and beside what.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tip {
+    /// What letting go of the files held over the panel's own ground does, said beside it.
+    Invite,
     /// The whole name of a folder, beside its tab on the panel.
     Name(TabId),
     /// What a button without words does, said below it. `by` is the button, on screen.
@@ -492,7 +503,7 @@ impl AppState {
             pictures_dir: PathBuf::new(),
             picture_for: None,
             shared_edges: SharedEdges::default(),
-            dropping: false,
+            dropping: None,
             system_folders: Vec::new(),
             fonts: Vec::new(),
             fonts_fetched: Vec::new(),
@@ -640,6 +651,17 @@ impl AppState {
 
     /// While the user is working with the panel it stays put: anything open, or a
     /// recent action on it.
+    /// The place of `surface` that files are held over now, if it would take them in.
+    pub fn dropping_on(&self, surface: Surface) -> Option<&Target> {
+        self.dropping.as_ref().filter(|over| over.surface == surface)?.on.as_ref()
+    }
+
+    /// What a tooltip says now. Files held over the panel's own ground are invited onto
+    /// it, whatever the pointer rested on before.
+    pub fn said(&self) -> Option<Tip> {
+        if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip }
+    }
+
     pub fn panel_pinned(&self) -> bool {
         self.busy() || self.presence.hold
     }
@@ -705,6 +727,8 @@ pub enum TimerId {
     DragScroll,
     /// Folders found gone a moment ago are looked at once more before they are forgotten.
     Recheck,
+    /// Files have been held over a folder of the panel long enough for it to open.
+    Spring,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -811,8 +835,16 @@ pub enum Msg {
         key: Key,
         mods: Mods,
     },
-    /// Something dragged from File Explorer came over the panel, or left it.
-    DropHover(bool),
+    /// Files that are being dragged came over a window, or over another place of it.
+    /// `on` is the place under them that takes files in, if one does.
+    DropOver {
+        surface: Surface,
+        on: Option<Target>,
+    },
+    /// The files left the window, or were let go on it.
+    DropLeft {
+        surface: Surface,
+    },
     SystemLook(SystemLook),
     Toggles(SystemToggles),
     Screen {

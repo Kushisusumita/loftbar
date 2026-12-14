@@ -6,8 +6,8 @@ use crate::config::{Config, FolderConfig, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind};
-use crate::scene::Paint;
 use crate::scene::testing::MonoMeasure;
+use crate::scene::{DropInto, Paint};
 use crate::theme::SystemLook;
 
 /// Drives the reducer and remembers every effect it asked for.
@@ -2282,17 +2282,151 @@ fn properties_are_asked_of_windows_for_the_item_itself() {
     assert!(app.s.open.is_none(), "the folder window does not lie over the window Windows opens");
 }
 
-#[test]
-fn something_held_over_the_panel_is_invited_in_until_it_is_dropped_or_taken_away() {
-    let mut app = App::new();
-    app.send(Msg::DropHover(true));
-    assert!(view::panel::build(&app.s, &MonoMeasure).scene.has_text("Отпустите, чтобы добавить на панель"));
-    app.send(Msg::DropHover(false));
-    assert!(!view::panel::build(&app.s, &MonoMeasure).scene.has_text("Отпустите, чтобы добавить на панель"));
+// ── Carrying files ──────────────────────────────────────────────────────────────
 
-    app.send(Msg::DropHover(true));
-    app.send(Msg::FoldersDropped(vec!["D:\\Музыка".into()]));
-    assert!(!app.s.dropping, "dropped: the invitation is over");
+impl App {
+    /// Files come to the edge of the screen and bring the panel out, as the shell has it.
+    fn files_arrive(&mut self) {
+        self.send(Msg::PanelHover(true));
+        self.send(Msg::Timer(TimerId::Reveal));
+    }
+
+    fn files_over(&mut self, surface: Surface, on: Target) -> Vec<Effect> {
+        self.send(Msg::DropOver { surface, on: Some(on) })
+    }
+
+    /// Where files could be let go in a scene, and what would take them there.
+    fn spots(scene: &crate::scene::Scene) -> Vec<(Target, DropInto)> {
+        scene.drops.iter().map(|spot| (spot.target.clone(), spot.into.clone())).collect()
+    }
+
+    fn panel_spots(&self) -> Vec<(Target, DropInto)> {
+        Self::spots(&view::panel::build(&self.s, &MonoMeasure).scene)
+    }
+
+    fn flyout_spots(&self) -> Vec<(Target, DropInto)> {
+        Self::spots(&view::flyout::build(&self.s, &MonoMeasure).expect("a folder is open").scene)
+    }
+
+    fn invited(&self) -> bool {
+        view::tip::build(&self.s, &MonoMeasure).is_some_and(|tip| tip.scene.has_text("Отпустите, чтобы добавить на панель"))
+    }
+}
+
+fn into(path: &str) -> DropInto {
+    DropInto::Dir(path.into())
+}
+
+#[test]
+fn files_held_over_the_panels_own_ground_are_invited_onto_it_until_they_leave() {
+    let mut app = App::new();
+    app.files_arrive();
+    app.files_over(Surface::Panel, Target::Panel);
+    assert!(app.invited(), "said beside the panel, where it hides none of the folders");
+    assert_eq!(app.s.dropping_on(Surface::Panel), Some(&Target::Panel));
+
+    app.files_over(Surface::Panel, Target::Tab(WORK));
+    assert!(!app.invited(), "over a folder they would go into it instead");
+
+    app.files_over(Surface::Panel, Target::Panel);
+    app.send(Msg::DropLeft { surface: Surface::Panel });
+    assert!(!app.invited() && app.s.dropping.is_none());
+}
+
+#[test]
+fn files_leaving_one_window_do_not_take_away_what_is_known_of_another() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.files_over(Surface::Panel, Target::Tab(GAMES));
+    // The pointer went from the panel to the folder window: it is over the second
+    // before the first hears that it left.
+    app.files_over(Surface::Flyout, Target::Flyout);
+    app.send(Msg::DropLeft { surface: Surface::Panel });
+    assert_eq!(app.s.dropping_on(Surface::Flyout), Some(&Target::Flyout));
+}
+
+#[test]
+fn the_folders_of_the_panel_take_files_in_and_its_own_ground_puts_them_on_the_panel() {
+    let mut app = App::new();
+    assert!(app.panel_spots().is_empty(), "out of view, the panel takes nothing: files at the edge bring it out first");
+
+    app.files_arrive();
+    let spots = app.panel_spots();
+    assert_eq!(spots[0], (Target::Panel, DropInto::Panel), "the ground lies under the folders");
+    assert!(spots.contains(&(Target::Tab(WORK), into("C:\\Работа"))));
+    assert!(spots.contains(&(Target::Tab(GAMES), into("C:\\Игры"))));
+}
+
+#[test]
+fn a_folder_of_the_panel_that_is_gone_takes_nothing_in() {
+    let mut app = App::new();
+    app.files_arrive();
+    app.s.folders.iter_mut().find(|f| f.id == WORK).expect("the folder").missing = true;
+    assert!(!app.panel_spots().iter().any(|(target, _)| *target == Target::Tab(WORK)));
+}
+
+#[test]
+fn files_held_over_a_closed_folder_of_the_panel_open_it_after_a_moment() {
+    let mut app = App::new();
+    app.files_arrive();
+    let effects = app.files_over(Surface::Panel, Target::Tab(WORK));
+    assert!(effects.contains(&Effect::Timer(TimerId::Spring, SPRING_MS)));
+    let effects = app.send(Msg::Timer(TimerId::Spring));
+    assert_eq!(app.open().tab, WORK);
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())));
+
+    // Over the folder that is open already there is nothing to wait for.
+    let effects = app.files_over(Surface::Panel, Target::Tab(WORK));
+    assert!(
+        effects.contains(&Effect::CancelTimer(TimerId::Spring)) && !effects.iter().any(|e| matches!(e, Effect::Timer(TimerId::Spring, _)))
+    );
+}
+
+#[test]
+fn files_that_moved_on_before_the_moment_was_up_open_nothing() {
+    let mut app = App::new();
+    app.files_arrive();
+    app.files_over(Surface::Panel, Target::Tab(WORK));
+    let effects = app.files_over(Surface::Panel, Target::Panel);
+    assert!(effects.contains(&Effect::CancelTimer(TimerId::Spring)));
+    // A timer that fired all the same finds nothing to open.
+    app.send(Msg::Timer(TimerId::Spring));
+    assert!(app.s.open.is_none());
+
+    app.files_over(Surface::Panel, Target::Tab(WORK));
+    let effects = app.send(Msg::DropLeft { surface: Surface::Panel });
+    assert!(effects.contains(&Effect::CancelTimer(TimerId::Spring)));
+}
+
+#[test]
+fn a_folder_window_takes_files_into_its_directory_and_into_the_folders_in_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    let spots = app.flyout_spots();
+    assert_eq!(spots[0], (Target::Flyout, into("C:\\Работа")), "the window itself lies under its folders");
+    assert!(spots.contains(&(Target::Item("Архив".into()), into("C:\\Работа\\Архив"))));
+    assert_eq!(spots.len(), 2, "a file takes nothing in: {spots:?}");
+}
+
+#[test]
+fn a_folder_window_that_is_still_being_read_or_asks_something_takes_nothing_in() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    assert!(app.flyout_spots().is_empty(), "nothing is known of the directory yet");
+    app.list(work_files());
+    app.item_menu("Отчёт.docx", "Переименовать");
+    assert!(app.flyout_spots().is_empty(), "a name is being typed");
+}
+
+#[test]
+fn a_folder_lights_up_under_the_files_held_over_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.files_over(Surface::Flyout, Target::Item("Архив".into()));
+    let scene = view::flyout::build(&app.s, &MonoMeasure).expect("a folder is open").scene;
+    let accent = app.s.palette().accent_fill;
+    let lit = scene.nodes.iter().any(|node| matches!(node.paint, Paint::Stroke { color, .. } if color == accent));
+    assert!(lit, "an edge in the accent colour around the folder under the files");
 }
 
 #[test]

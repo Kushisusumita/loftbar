@@ -42,6 +42,7 @@ const SAVE_TIMER: u32 = 100;
 const SYSTEM_TIMER: u32 = 101;
 const SENSOR_TIMER: u32 = 102;
 const SCREEN_TIMER: u32 = 103;
+const DROP_TIMER: u32 = 104;
 /// A program that came to the front may fill its monitor only a moment later: it is
 /// looked at again after each of these waits.
 const SCREEN_SETTLE_MS: [u32; 3] = [600, 2000, 5000];
@@ -56,7 +57,11 @@ const SYSTEM_SETTLE_MS: u32 = 200;
 const WEBSITE: &str = "https://github.com/Kushisusumita/loftbar";
 const EXPORT_NAME: &str = "loftbar-settings.toml";
 
-const TIMERS: [TimerId; 10] = [
+/// How long after dragged files left a window, or were let go on it, the program looks
+/// at whether the user is with it at all.
+const DROP_SETTLE_MS: u32 = 600;
+
+const TIMERS: [TimerId; 11] = [
     TimerId::Hold,
     TimerId::Reveal,
     TimerId::Toast,
@@ -67,6 +72,7 @@ const TIMERS: [TimerId; 10] = [
     TimerId::Refresh,
     TimerId::DragScroll,
     TimerId::Recheck,
+    TimerId::Spring,
 ];
 
 fn timer_code(id: TimerId) -> u32 {
@@ -81,6 +87,7 @@ fn timer_code(id: TimerId) -> u32 {
         TimerId::Refresh => 8,
         TimerId::DragScroll => 9,
         TimerId::Recheck => 10,
+        TimerId::Spring => 11,
     }
 }
 
@@ -196,7 +203,8 @@ pub struct Shell {
     screen_looks: usize,
     edit: EditField,
     appbar: AppBar,
-    _drop_zone: Option<DropZone>,
+    /// The panel and the folder window take in files that are dragged onto them.
+    _drop_zones: Vec<DropZone>,
     worker: Worker,
     watch: Option<SystemWatch>,
     /// The directories the shell tells us about, and the standing request for it.
@@ -218,6 +226,11 @@ impl Shell {
         let monitor = monitors.first().copied().unwrap_or_else(loftbar_platform::monitor);
         let surface = |id, kind| Surface::new(Rc::clone(&gfx), id, kind, monitor);
         let panel = surface(PANEL, SurfaceKind::Panel)?;
+        let flyout = surface(FLYOUT, SurfaceKind::Popup)?;
+        let takes_drops = |surface: &Surface, window| {
+            DropZone::new(surface, window).inspect_err(|e| log::error(&format!("nothing can be dropped on a window: {e}"))).ok()
+        };
+        let drop_zones = [takes_drops(&panel, PANEL), takes_drops(&flyout, FLYOUT)].into_iter().flatten().collect();
 
         let first_run = !paths.config.exists();
         let system_lang = Lang::from_locale(&loftbar_platform::user_language());
@@ -230,7 +243,7 @@ impl Shell {
         let waker = loftbar_platform::waker();
         Ok(Self {
             state,
-            flyout: surface(FLYOUT, SurfaceKind::Popup)?,
+            flyout,
             menu: surface(MENU, SurfaceKind::Menu)?,
             settings: surface(SETTINGS, SurfaceKind::Popup)?,
             confirm: surface(CONFIRM, SurfaceKind::Menu)?,
@@ -246,7 +259,7 @@ impl Shell {
             screen_looks: 0,
             edit: EditField::new()?,
             appbar: AppBar::new(&panel),
-            _drop_zone: DropZone::new(&panel).inspect_err(|e| log::error(&format!("nothing can be dropped on the panel: {e}"))).ok(),
+            _drop_zones: drop_zones,
             panel,
             monitors,
             monitor,
@@ -313,6 +326,14 @@ impl Shell {
                     None => {}
                 }
             }
+            // Files dragged from another program bring the panel out, and a folder
+            // window with it, without the user ever being in them. With the files gone
+            // and the user still elsewhere, nothing else would put them away again.
+            Event::Timer(DROP_TIMER) => {
+                if self.state.dropping.is_none() && !loftbar_platform::foreground_is_ours() {
+                    self.send(Msg::Deactivated);
+                }
+            }
             Event::Timer(code) => {
                 if let Some(id) = timer_id(code) {
                     self.send(Msg::Timer(id));
@@ -337,15 +358,25 @@ impl Shell {
                 EditEvent::Cancel => EditMsg::Cancel,
                 EditEvent::Blur => EditMsg::Blur,
             })),
-            // Something dragged to the edge brings the panel out at once: the hand is
-            // already there, holding what it means to drop.
-            Event::DragOver(true) => {
-                self.reveal_now();
-                self.send(Msg::DropHover(true));
+            Event::DragOver { window, on } => {
+                if let Some((_, place)) = self.surface(window) {
+                    // Something dragged to the edge brings the panel out at once: the
+                    // hand is already there, holding what it means to drop.
+                    if place == Place::Panel && self.state.dropping.as_ref().is_none_or(|over| over.surface != place) {
+                        self.reveal_now();
+                    }
+                    loftbar_platform::cancel_timer(DROP_TIMER);
+                    self.send(Msg::DropOver { surface: place, on });
+                }
             }
-            Event::DragOver(false) => {
-                self.send(Msg::DropHover(false));
-                self.send(Msg::PanelHover(false));
+            Event::DragLeft { window } => {
+                if let Some((_, place)) = self.surface(window) {
+                    self.send(Msg::DropLeft { surface: place });
+                    if place == Place::Panel {
+                        self.send(Msg::PanelHover(false));
+                    }
+                    loftbar_platform::set_timer(DROP_TIMER, DROP_SETTLE_MS);
+                }
             }
             Event::Dropped(paths) => self.worker.send(Job::Dropped(paths)),
             Event::SystemChanged => loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS),
@@ -844,7 +875,7 @@ mod tests {
     fn timer_codes_round_trip_and_stay_clear_of_the_shell_timers() {
         for id in TIMERS {
             assert_eq!(timer_id(timer_code(id)), Some(id));
-            assert!(![SAVE_TIMER, SYSTEM_TIMER, SENSOR_TIMER].contains(&timer_code(id)));
+            assert!(![SAVE_TIMER, SYSTEM_TIMER, SENSOR_TIMER, SCREEN_TIMER, DROP_TIMER].contains(&timer_code(id)));
         }
         assert_eq!(timer_id(SAVE_TIMER), None);
     }

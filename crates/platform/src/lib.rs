@@ -9,6 +9,9 @@
 mod app;
 mod appbar;
 mod crypto;
+/// So far only what the tests of dropping are fed with.
+#[cfg(test)]
+mod drag;
 mod drop;
 mod edit;
 mod error;
