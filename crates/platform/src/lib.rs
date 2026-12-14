@@ -33,7 +33,7 @@ pub use crypto::{PublicKey, Signature, sha256, verify};
 pub use drop::DropZone;
 pub use edit::{EDIT_WINDOW, EditEvent, EditField, set_edit_font};
 pub use error::{Error, Result};
-pub use fullscreen::{FullscreenApp, fullscreen_app_on};
+pub use fullscreen::{FullscreenApp, fullscreen_apps_on};
 pub use gfx::{Gfx, IconBitmap, IconKey, IconRequest};
 pub use identity::{dir_by_id, dir_id};
 pub use net::https_get;

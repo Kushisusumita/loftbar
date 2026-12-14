@@ -53,6 +53,10 @@ pub enum SurfaceKind {
 pub struct Slide {
     pub shown: bool,
     pub edge: Position,
+    /// Out of view, the panel waits at its edge for the pointer. While something else
+    /// has the monitor it does not: its window is put away altogether, and the pointer
+    /// at the edge stays the business of whatever lies there.
+    pub listens: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +135,8 @@ pub struct Surface {
     /// When the panel was last told to go.
     leaving_since: Option<Instant>,
     last_slide: Option<Slide>,
+    /// Out of view and put away: not even its edge strip is on screen.
+    deaf: bool,
     edge: Position,
     motion: bool,
     /// The rectangle the window was last given, in pixels.
@@ -169,6 +175,7 @@ impl Surface {
             presence: Presence::Shown,
             leaving_since: None,
             last_slide: None,
+            deaf: false,
             edge: Position::Top,
             motion: true,
             placed: Cell::new(None),
@@ -288,7 +295,10 @@ impl Surface {
             self.renderer.enter_scene(&self.gfx, enter, frame.rect.size(), motion)?;
         }
         if !self.visible {
-            self.window.show(self.takes_focus());
+            // A panel that starts out of view and does not listen stays put away.
+            if !self.deaf {
+                self.window.show(self.takes_focus());
+            }
             self.visible = true;
         } else if self.kind == SurfaceKind::Menu {
             // Called again from a window that has just been clicked, and so raised. A
@@ -395,6 +405,7 @@ impl Surface {
                 // Full size first, then the content slides back into it.
                 self.place(full);
                 self.presence = Presence::Shown;
+                self.listen(true);
                 self.renderer.slide(&self.gfx, &self.content, Vector3::zero(), SLIDE_MS, 0, self.motion)?;
             }
             (false, Presence::Shown) => {
@@ -412,9 +423,18 @@ impl Surface {
             (false, Presence::Hidden) => {
                 self.place(strip);
                 self.content.SetOffset(away)?;
+                self.listen(slide.listens);
             }
         }
         Ok(())
+    }
+
+    /// Out of view, the window waits at its edge, or is put away: see [`Slide::listens`].
+    fn listen(&mut self, listens: bool) {
+        if self.deaf == listens {
+            self.deaf = !listens;
+            if listens { self.window.show(false) } else { self.window.hide() }
+        }
     }
 
     /// The slide-out timer fired: if the panel is still leaving, shrink the window to
@@ -426,6 +446,7 @@ impl Surface {
             self.content.SetOffset(away)?;
             self.place(strip);
             self.set_feedback(None)?;
+            self.listen(self.last_slide.is_none_or(|slide| slide.listens));
         }
         Ok(())
     }
