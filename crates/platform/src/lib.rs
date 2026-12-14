@@ -15,6 +15,7 @@ mod edit;
 mod error;
 mod fullscreen;
 mod gfx;
+mod handed;
 mod identity;
 mod net;
 mod package;
@@ -26,8 +27,8 @@ mod watch;
 mod window;
 
 pub use app::{
-    Event, InstanceGuard, MouseButton, MouseKind, Waker, ask_running_instance_to_quit, cancel_timer, foreground_is_ours, quit, run,
-    set_timer, single_instance, summon_running_instance, waker,
+    Event, InstanceGuard, MouseButton, MouseKind, Waker, ask_running_instance_to_quit, cancel_timer, foreground_is_ours, quit,
+    quit_at_once, run, set_timer, single_instance, summon_running_instance, waker,
 };
 pub use appbar::AppBar;
 pub use crypto::{PublicKey, Signature, sha256, verify};
@@ -37,6 +38,7 @@ pub use edit::{EDIT_WINDOW, EditEvent, EditField, set_edit_font};
 pub use error::{Error, Result};
 pub use fullscreen::{FullscreenApp, desktop_in_front, fullscreen_apps_on};
 pub use gfx::{Gfx, IconBitmap, IconKey, IconRequest};
+pub use handed::shell_at_work;
 pub use identity::{dir_by_id, dir_id};
 pub use net::https_get;
 pub use package::packaged;

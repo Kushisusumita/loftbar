@@ -65,14 +65,20 @@ fn main() -> ExitCode {
 
     // One panel per session. Whoever starts the program again is looking for the panel
     // that is already there: it is asked to show itself.
-    let Some(_instance) = claim_instance(args.after_update) else {
+    let Some(instance) = claim_instance(args.after_update) else {
         loftbar_platform::summon_running_instance();
         return ExitCode::SUCCESS;
     };
 
     let run = loftbar_platform::run(move || {
         let mut shell = Shell::new(paths)?;
-        Ok(Box::new(move |event| shell.handle(event)))
+        // The place in the session goes with the panel, not with the process: once the
+        // panel is gone the program can be started again, even while this process
+        // stays to see through a copy that Windows is doing for it.
+        Ok(Box::new(move |event| {
+            let _place = &instance;
+            shell.handle(event);
+        }))
     });
     match run {
         Ok(()) => ExitCode::SUCCESS,

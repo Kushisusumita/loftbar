@@ -29,10 +29,13 @@ use windows::core::{PCWSTR, Ref, implement};
 
 use crate::app::{Event, dispatch};
 use crate::error::Result;
+use crate::handed::give;
 use crate::shell::wide;
 use crate::surface::Surface;
 use crate::window::WindowId;
 
+/// The mouse buttons among the keys OLE reports: left, right and middle.
+const BUTTONS: u32 = 0x1 | 0x2 | 0x10;
 /// More than anyone drops on a panel on purpose; the rest of a larger drop is ignored.
 const MAX_DROPPED: u32 = 64;
 /// Longest path taken from a drop, in UTF-16 units: the limit of Windows itself.
@@ -120,7 +123,7 @@ pub(crate) fn dropped_paths(data: &IDataObject) -> Vec<PathBuf> {
 }
 
 /// The shell's own taker of what is dropped into `dir`: the one File Explorer uses.
-fn shell_taker(dir: &Path) -> Option<IDropTarget> {
+pub(crate) fn shell_taker(dir: &Path) -> Option<IDropTarget> {
     let name = wide(dir).ok()?;
     // SAFETY: the path is NUL-terminated and outlives the calls; COM is initialised on
     // this thread, the only one drags are answered on.
@@ -266,8 +269,9 @@ fn exchange(effect: *mut DROPEFFECT, answer: impl FnOnce(DROPEFFECT) -> DROPEFFE
     }
 }
 
-/// What OLE calls while something is dragged over a surface. It only knows which.
-#[implement(IDropTarget)]
+/// What OLE calls while something is dragged over a surface. It only knows which, and
+/// belongs to the thread that keeps what is known of the surface.
+#[implement(IDropTarget, Agile = false)]
 struct Taker {
     window: WindowId,
 }
@@ -338,13 +342,26 @@ impl IDropTarget_Impl for Taker_Impl {
             let _ = unsafe { helper.Drop(data, &point(pt), allowed) };
         }
         match (over, data.as_ref().filter(|_| carried)) {
-            // The shell's taker is given the effects the source allows, and says in
-            // their place what it did.
-            (Some(Over { shell: Some(shell), .. }), Some(data)) => {
-                // SAFETY: the data object and the effect outlive the call.
-                if unsafe { shell.Drop(data, keys, *pt, effect) }.is_err() {
-                    exchange(effect, |_| DROPEFFECT_NONE);
+            (Some(Over { shell: Some(shell), into: DropInto::Dir(dir), .. }), Some(data)) => {
+                // The buttons as they were held, with the keys as they are now: by them
+                // the shell knows what kind of drag this was.
+                let held = MODIFIERKEYS_FLAGS(keys.0 | (held.0 & BUTTONS));
+                let mut meant = allowed;
+                // SAFETY: the effect outlives the calls. The taker made on this thread
+                // has answered while the files were held over the folder, and that is
+                // all it is for: it is told that they left. The work is the business
+                // of another one, on a thread of its own.
+                unsafe {
+                    if shell.DragOver(held, *pt, &mut meant).is_err() {
+                        meant = DROPEFFECT_NONE;
+                    }
+                    let _ = shell.DragLeave();
                 }
+                // The files are out of the hand: the window is told now, not when the
+                // shell is done, which for a source that has to be waited for is later.
+                left(window);
+                let said = if meant == DROPEFFECT_NONE { meant } else { give(dir, data, held, keys, *pt, allowed, meant) };
+                exchange(effect, |_| said);
             }
             (Some(Over { into: DropInto::Panel, .. }), Some(data)) => {
                 let kept = kept(allowed);
@@ -405,12 +422,15 @@ mod tests {
     use loftbar_core::geom::{Rect, Size};
     use loftbar_core::scene::DropSpot;
     use std::mem::ManuallyDrop;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use windows::Win32::Foundation::{E_NOTIMPL, E_OUTOFMEMORY, S_FALSE};
     use windows::Win32::System::Com::{
-        CoTaskMemAlloc, IAdviseSink, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_FILE,
+        CoTaskMemAlloc, IAdviseSink, IBindCtx, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, STGMEDIUM, STGMEDIUM_0, TYMED_FILE,
     };
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE};
+    use windows::Win32::UI::Shell::{IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl};
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
     use windows::core::{BOOL, HRESULT, PWSTR};
 
@@ -694,6 +714,177 @@ mod tests {
             taker.DragLeave().expect("left");
         }
         assert_eq!(heard.borrow().join(", "), "over Some(Panel), over Some(Panel), left");
+    }
+
+    /// A window that is not there, with one folder filling its first hundred pixels,
+    /// and the taker OLE would call for it.
+    fn window_with_folder(window: WindowId, into: &Path) -> IDropTarget {
+        let folder =
+            DropSpot { target: Target::Flyout, rect: Rect::new(0.0, 0.0, 100.0, 100.0), clip: None, into: DropInto::Dir(into.into()) };
+        let scene = Scene { size: Size::new(100.0, 100.0), drops: vec![folder], ..Scene::default() };
+        let map = Rc::new(RefCell::new(DropMap::default()));
+        map.borrow_mut().set(&scene, 1.0);
+        let zone = Zone { hwnd: HWND::default(), map, helper: None, data: None, over: None, told: false, held: MODIFIERKEYS_FLAGS(0) };
+        ZONES.with_borrow_mut(|zones| zones.push((window, zone)));
+        Taker { window }.into()
+    }
+
+    /// Two directories of a test's own, and a file in the first.
+    fn a_file_to_move(scratch: &Scratch) -> (PathBuf, PathBuf) {
+        let (from, into) = (scratch.0.join("from"), scratch.0.join("into"));
+        std::fs::create_dir_all(&from).expect("dirs");
+        std::fs::create_dir_all(&into).expect("dirs");
+        std::fs::write(from.join("note.txt"), "words").expect("a file");
+        (from, into)
+    }
+
+    #[test]
+    fn a_source_that_cannot_wait_for_its_data_has_the_work_done_before_the_drop_returns() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("waits");
+        let (from, into) = a_file_to_move(&scratch);
+        let taker = window_with_folder(WindowId(78), &into);
+        // What the shell makes of a list of files has no word on work that outlasts a
+        // drop unless it is asked for: its source may take the data away at once.
+        let data = data_object(&[from.join("note.txt")]).expect("a data object");
+        let (at, held, let_go) = (POINTL { x: 10, y: 10 }, MODIFIERKEYS_FLAGS(1), MODIFIERKEYS_FLAGS(0));
+        // SAFETY: the data object and the effects outlive the calls.
+        unsafe {
+            let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            taker.DragEnter(&data, held, at, &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_MOVE);
+            let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            taker.Drop(&data, let_go, at, &mut effect).expect("dropped");
+            assert_eq!(effect, DROPEFFECT_NONE, "the shell moved the file itself: nothing is left for the source to do");
+        }
+        assert!(into.join("note.txt").is_file() && !from.join("note.txt").exists(), "moved by the time the drop returned");
+    }
+
+    thread_local! {
+        /// The data a [`Patient`] made on this thread passes on.
+        static REAL: RefCell<Option<IDataObject>> = const { RefCell::new(None) };
+    }
+
+    /// The source of a drag that allows work on its data to outlast the drop, as File
+    /// Explorer does, and notes what it is told of such work. It lives on the thread
+    /// that made it, as the data of another program does: whoever reads it from
+    /// another thread is answered only while this one lets its messages through.
+    #[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
+    struct Patient {
+        at_work: Arc<AtomicBool>,
+        /// The effect it was told of when the work was done, once it was.
+        told: Arc<Mutex<Option<u32>>>,
+    }
+
+    impl Patient_Impl {
+        fn real(&self) -> windows::core::Result<IDataObject> {
+            REAL.with_borrow(Clone::clone).ok_or_else(|| E_NOTIMPL.into())
+        }
+    }
+
+    impl IDataObject_Impl for Patient_Impl {
+        fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+            // SAFETY: the caller's pointer is passed on as it came.
+            unsafe { self.real()?.GetData(format) }
+        }
+
+        fn GetDataHere(&self, format: *const FORMATETC, medium: *mut STGMEDIUM) -> windows::core::Result<()> {
+            // SAFETY: the caller's pointers are passed on as they came.
+            unsafe { self.real()?.GetDataHere(format, medium) }
+        }
+
+        fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+            // SAFETY: the caller's pointer is passed on as it came.
+            self.real().map_or(E_NOTIMPL, |real| unsafe { real.QueryGetData(format) })
+        }
+
+        fn GetCanonicalFormatEtc(&self, format: *const FORMATETC, canonical: *mut FORMATETC) -> HRESULT {
+            // SAFETY: the caller's pointers are passed on as they came.
+            self.real().map_or(E_NOTIMPL, |real| unsafe { real.GetCanonicalFormatEtc(format, canonical) })
+        }
+
+        fn SetData(&self, format: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> windows::core::Result<()> {
+            // SAFETY: the caller's pointers are passed on as they came.
+            unsafe { self.real()?.SetData(format, medium, release.as_bool()) }
+        }
+
+        fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+            // SAFETY: no pointers.
+            unsafe { self.real()?.EnumFormatEtc(direction) }
+        }
+
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> windows::core::Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    impl IDataObjectAsyncCapability_Impl for Patient_Impl {
+        fn SetAsyncMode(&self, _: BOOL) -> windows::core::Result<()> {
+            Ok(())
+        }
+
+        fn GetAsyncMode(&self) -> windows::core::Result<BOOL> {
+            // Yes, the way the shell spells it.
+            Ok(BOOL(-1))
+        }
+
+        fn StartOperation(&self, _: Ref<IBindCtx>) -> windows::core::Result<()> {
+            self.at_work.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        fn InOperation(&self) -> windows::core::Result<BOOL> {
+            Ok(self.at_work.load(Ordering::Acquire).into())
+        }
+
+        fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, effects: u32) -> windows::core::Result<()> {
+            *self.told.lock().expect("no test panics while it holds this") = Some(effects);
+            self.at_work.store(false, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_source_that_lets_work_outlast_the_drop_is_answered_at_once_and_told_when_it_is_done() {
+        let _com = com_apartment();
+        let scratch = Scratch::new("outlasts");
+        let (from, into) = a_file_to_move(&scratch);
+        let taker = window_with_folder(WindowId(79), &into);
+        REAL.set(Some(data_object(&[from.join("note.txt")]).expect("a data object")));
+        let (at_work, told) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let data: IDataObject = Patient { at_work: Arc::clone(&at_work), told: Arc::clone(&told) }.into();
+        let (at, held, let_go) = (POINTL { x: 10, y: 10 }, MODIFIERKEYS_FLAGS(1), MODIFIERKEYS_FLAGS(0));
+        // SAFETY: the data object and the effects outlive the calls.
+        unsafe {
+            let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            taker.DragEnter(&data, held, at, &mut effect).expect("entered");
+            assert_eq!(effect, DROPEFFECT_MOVE);
+            let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+            taker.Drop(&data, let_go, at, &mut effect).expect("dropped");
+            assert_eq!(effect, DROPEFFECT_NONE, "a source told of a move might take the files away itself");
+        }
+        // The source lives on this thread, which has let no messages through since: the
+        // work cannot have got as far as reading from it.
+        assert!(from.join("note.txt").exists(), "the drop did not wait for the move");
+        assert!(at_work.load(Ordering::Acquire), "the source was told that work is under way");
+        assert!(crate::handed::shell_at_work(), "and the program knows it too: it must not leave now");
+
+        // What a program that is leaving does before its process goes: it lets its
+        // messages through until the shell is done with everything it was handed.
+        crate::handed::see_through();
+        let moved = into.join("note.txt");
+        assert!(moved.is_file() && !from.join("note.txt").exists(), "the move was seen through");
+        assert!(!at_work.load(Ordering::Acquire), "the source was told that the work is done");
+        assert_eq!(*told.lock().expect("unpoisoned"), Some(DROPEFFECT_NONE.0), "with what the shell said it did");
+        REAL.set(None);
     }
 
     #[test]
