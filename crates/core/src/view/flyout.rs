@@ -270,7 +270,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     // Files let go on the window go into the directory it shows; over a folder in it,
     // into that folder. Not while something else is being settled in the window.
     let takes_files = matches!(open.listing, Listing::Ready(_)) && open.ask.is_none() && open.rename.is_none() && s.moving.is_none();
-    if let Some(dir) = s.open_dir().filter(|_| takes_files) {
+    if let Some(dir) = s.open_dir().filter(|dir| takes_files && s.takes(dir)) {
         b.drop_spot(&Target::Flyout, whole, None, DropInto::Dir(dir));
     }
     if s.dropping_on(Surface::Flyout) == Some(&Target::Flyout) {
@@ -497,7 +497,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
     let clip = b.clip(l.grid);
     let dir = s.open_dir().unwrap_or_default();
     let carried = s.moving.as_ref();
-    // Nothing else is being settled in the window: folders can take files in.
+    // Nothing else is being settled in the window: entries can be carried off and
+    // folders can take files in.
     let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none();
 
     let kind = tiling(s, open);
@@ -596,9 +597,9 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
             // Picked out: the accent lies under it, whatever the pointer does.
             b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
         }
-        // A folder takes in the files that are let go over it.
+        // A folder takes in the files that are let go over it, unless it is among them.
         let path = dir.join(&entry.name);
-        if entry.is_dir() && settled {
+        if entry.is_dir() && settled && s.takes(&path) {
             b.drop_spot(&target, rect, Some(clip), DropInto::Dir(path));
         }
         if s.dropping_on(Surface::Flyout) == Some(&target) {
@@ -608,6 +609,11 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         if enabled {
             // The entry the keyboard is on is marked the way the open folder is on the panel.
             b.button(&target, rect, pal.tile_radius, open.cursor == Some(index), Some(clip));
+            // It can be picked up and carried: to a folder beside it, to a folder of the
+            // panel, out of the program altogether.
+            if let Some(hit) = b.last_hit() {
+                hit.grab = settled && !open.dying.contains(&entry.name);
+            }
             // An icon lifts a little under the pointer. A picture fills the room it has:
             // lifted, an upright one would reach out of its tile.
             let lifts = !matches!(picture, Paint::FileIcon { thumb: true, .. });

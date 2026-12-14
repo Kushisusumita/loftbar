@@ -464,6 +464,17 @@ impl Surface {
         Rc::clone(&self.drops)
     }
 
+    /// Gives the pointer up to a drag that the system runs: whatever the button was
+    /// pressed on is let go of as if it had never been, and nothing is lit under a
+    /// pointer the window will not hear from until the drag is over.
+    pub fn hand_over(&mut self) -> Result<()> {
+        if self.pressed.take().is_some() {
+            self.window.release();
+        }
+        (self.inside, self.pointer) = (false, None);
+        self.set_feedback(None)
+    }
+
     fn target_at(&self, at: Point) -> Option<Target> {
         if self.presence != Presence::Shown {
             return None;

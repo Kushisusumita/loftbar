@@ -9,8 +9,6 @@
 mod app;
 mod appbar;
 mod crypto;
-/// So far only what the tests of dropping are fed with.
-#[cfg(test)]
 mod drag;
 mod drop;
 mod edit;
@@ -33,6 +31,7 @@ pub use app::{
 };
 pub use appbar::AppBar;
 pub use crypto::{PublicKey, Signature, sha256, verify};
+pub use drag::drag_out;
 pub use drop::DropZone;
 pub use edit::{EDIT_WINDOW, EditEvent, EditField, set_edit_font};
 pub use error::{Error, Result};

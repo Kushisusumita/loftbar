@@ -54,6 +54,8 @@ pub struct AppState {
     pub shared_edges: SharedEdges,
     /// Files are being held over one of the program's windows.
     pub dropping: Option<DropOver>,
+    /// What the program itself is carrying out of a folder window, until it is let go.
+    pub carried: Vec<PathBuf>,
     /// What a tooltip is saying.
     pub tip: Option<Tip>,
     /// What a folder is dragged along is scrolling under it, step by step.
@@ -504,6 +506,7 @@ impl AppState {
             picture_for: None,
             shared_edges: SharedEdges::default(),
             dropping: None,
+            carried: Vec::new(),
             system_folders: Vec::new(),
             fonts: Vec::new(),
             fonts_fetched: Vec::new(),
@@ -660,6 +663,14 @@ impl AppState {
     /// it, whatever the pointer rested on before.
     pub fn said(&self) -> Option<Tip> {
         if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip }
+    }
+
+    /// Whether `dir` could take in what the program is carrying out: not what is carried
+    /// itself, nothing inside it, and not the place all of it already lies in. What comes
+    /// from elsewhere is for Windows to judge.
+    pub fn takes(&self, dir: &Path) -> bool {
+        let home = |path: &PathBuf| path.parent().is_some_and(|parent| is_within(parent, dir) && is_within(dir, parent));
+        !self.carried.iter().any(|path| is_within(dir, path)) && !(!self.carried.is_empty() && self.carried.iter().all(home))
     }
 
     pub fn panel_pinned(&self) -> bool {
@@ -845,6 +856,8 @@ pub enum Msg {
     DropLeft {
         surface: Surface,
     },
+    /// What the program itself was carrying out was let go somewhere, or brought back.
+    DragEnded,
     SystemLook(SystemLook),
     Toggles(SystemToggles),
     Screen {
@@ -915,6 +928,9 @@ pub enum FsOutcome {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     ListDir(PathBuf),
+    /// Carry these files and folders out under the pointer, the way File Explorer does:
+    /// whatever they are let go over decides what becomes of them.
+    DragOut(Vec<PathBuf>),
     /// Count what is in the directory. If it is not there and `id` is known, look for
     /// where on its drive the directory went.
     /// Fetch a family from Google Fonts: a link to it there, or its name.
