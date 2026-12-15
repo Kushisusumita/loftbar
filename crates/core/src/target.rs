@@ -31,6 +31,8 @@ pub enum Target {
     Back,
     Crumb(usize),
     CrumbDots,
+    /// Puts the path of the directory the window is in on the clipboard.
+    CopyPath,
     NewFolder,
     /// Opens the field a search is typed into, or goes back to typing in it.
     SearchButton,

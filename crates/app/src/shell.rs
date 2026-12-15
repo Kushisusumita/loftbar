@@ -623,6 +623,11 @@ impl Shell {
                     self.notice(t.err_open, &error.to_string());
                 }
             }
+            Effect::CopyText(text) => {
+                if let Err(error) = loftbar_platform::set_clipboard_text(&text) {
+                    log::note(&format!("the clipboard did not take the text: {error}"));
+                }
+            }
             Effect::PickPicture => {
                 self.present();
                 let kinds: Vec<&str> = PICTURE_EXTS.iter().chain(&ICON_SOURCES).copied().collect();

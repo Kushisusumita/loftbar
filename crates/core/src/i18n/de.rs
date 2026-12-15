@@ -165,6 +165,7 @@ pub const DE: Strings = Strings {
     icon_item: "Symbol…",
     choose_icon: "Symbol auswählen",
     show_in_explorer: "Im Explorer anzeigen",
+    copy_path: "Pfad kopieren",
     properties: "Eigenschaften",
     drop_to_add: "Loslassen, um zur Leiste hinzuzufügen",
     open_in_explorer: "Im Explorer öffnen",
@@ -236,6 +237,7 @@ pub const DE: Strings = Strings {
     toast_too_many: "Es können keine weiteren Ordner hinzugefügt werden",
     toast_imported: "Einstellungen importiert",
     toast_exported: "Einstellungen in einer Datei gespeichert",
+    toast_path_copied: "Pfad kopiert",
     toast_import_failed: "Die Einstellungsdatei konnte nicht gelesen werden",
 
     confirm_reset_title: "Einstellungen zurücksetzen?",

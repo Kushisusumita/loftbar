@@ -165,6 +165,7 @@ pub const ZH: Strings = Strings {
     icon_item: "图标…",
     choose_icon: "选择图标",
     show_in_explorer: "在文件资源管理器中显示",
+    copy_path: "复制路径",
     properties: "属性",
     drop_to_add: "松开即可添加到面板",
     open_in_explorer: "在文件资源管理器中打开",
@@ -236,6 +237,7 @@ pub const ZH: Strings = Strings {
     toast_too_many: "无法添加更多文件夹",
     toast_imported: "设置已导入",
     toast_exported: "设置已保存到文件",
+    toast_path_copied: "路径已复制",
     toast_import_failed: "无法读取设置文件",
 
     confirm_reset_title: "要重置设置吗？",

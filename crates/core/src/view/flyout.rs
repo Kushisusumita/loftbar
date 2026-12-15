@@ -34,7 +34,9 @@ const TILE_AROUND: f32 = 34.0;
 /// What a search found says, on a line more, where it lies.
 const FOUND_TILE_H: f32 = 90.0;
 const GRID_MAX_H: f32 = 386.0;
-const MIN_WIDTH: f32 = 412.0;
+/// The narrowest the window is: its header holds the path, the button that copies it,
+/// and the buttons of the window, with room left to read the name of the folder.
+const MIN_WIDTH: f32 = 440.0;
 const WIDE_MIN_WIDTH: f32 = 604.0;
 /// Past this many entries the window opens wide.
 const WIDE_FROM: usize = 12;
@@ -61,6 +63,8 @@ const DETAILS_WIDTH: f32 = 660.0;
 const CRUMB_END: f32 = 8.0;
 /// Of the name of the folder one is in, this much is kept in view whatever the path.
 const CURRENT_MIN: f32 = 96.0;
+/// The side of the button after the path that copies it.
+const COPY_PATH: f32 = 26.0;
 /// How far below the top of its tile a picture begins.
 const PICTURE_TOP: f32 = 4.0;
 /// The wall of pictures: the least a column is ever wide, the corners of a tile, the
@@ -896,7 +900,8 @@ fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wante
     let (shown, _) = crumbs(&folder.title, &open.rel);
     // The path keeps clear of the buttons, and the folder one is in is never squeezed
     // out by the ones above it: those give way first, down to a few letters each.
-    let right = right - CRUMB_END;
+    // After the path, the button that copies it.
+    let right = right - CRUMB_END - COPY_PATH;
     let wide = |b: &Builder, crumb: &Crumb, cap: f32| match crumb {
         Crumb::Dots => 32.0,
         Crumb::Level { title, current: false, .. } => b.width(title, CRUMB).min(cap) + 12.0,
@@ -927,14 +932,22 @@ fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wante
                 b.label(&target, rect.inset(5.0, 0.0), title, CRUMB, pal.fg2, HAlign::Start);
                 left += rect.w + 2.0;
             }
-            Crumb::Level { title, current: true, .. } => {
+            Crumb::Level { title, depth, current: true } => {
                 let text_w = b.width(title, CRUMB_CURRENT).min((room - 10.0).max(0.0));
                 let rect = Rect::new(left + 5.0, row.y, text_w, row.h);
-                b.label(&Target::Flyout, rect, title, CRUMB_CURRENT, pal.fg, HAlign::Start);
+                // The place one is in leads nowhere, but the pointer can rest on it:
+                // that is where the whole path is said.
+                let target = Target::Crumb(*depth);
+                b.label(&target, rect, title, CRUMB_CURRENT, pal.fg, HAlign::Start);
+                b.hit(target, rect, None);
                 left += text_w + 12.0;
             }
         }
     }
+    // A small bare glyph, lit only under the pointer.
+    let copy = Rect::new(left - 2.0, row.y + 5.0, COPY_PATH, COPY_PATH);
+    b.button(&Target::CopyPath, copy, pal.control_radius, false, None);
+    b.lifting_icon(&Target::CopyPath, copy.inset(6.0, 6.0), Icon::Copy, pal.fg2, 1.7);
 }
 
 /// The line under the grid: how many entries there are, as File Explorer says it in the
@@ -1911,7 +1924,11 @@ mod tests {
         let sc = scene(&state(files(2), &["Архив", "2025"]));
         assert!(sc.has_hit(&Target::Back));
         assert!(sc.has_hit(&Target::Crumb(0)) && sc.has_hit(&Target::Crumb(1)));
-        assert!(!sc.has_hit(&Target::Crumb(2)), "the current level is not a link");
+        // The level one is in can be rested on, for the whole path to be said, and is not
+        // drawn as something to press.
+        assert!(sc.has_hit(&Target::Crumb(2)) && sc.has_hit(&Target::CopyPath));
+        let pressable = |target: Target| sc.nodes.iter().any(|n| n.key.target == target && matches!(n.paint, Paint::Fill { .. }));
+        assert!(pressable(Target::Crumb(1)) && !pressable(Target::Crumb(2)), "the current level is not a link");
         assert!(sc.has_text("2025"));
     }
 

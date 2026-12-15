@@ -16,6 +16,7 @@ use crate::model::{
     DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, NO_SIZE, SHAPE_PLAIN, TabId, clean_title, folders_from_config, group_entries,
     is_picture_name, sort_entries, title_from_path,
 };
+use crate::names::split_ext;
 use crate::names::{ItemName, same_name, unique_name};
 use crate::scene::{ScrollInfo, TextMeasure};
 use crate::state::*;
@@ -283,11 +284,11 @@ impl Cx<'_> {
         let named = self.tip_of(target, by).filter(|_| self.s.behavior.tooltips);
         if named != self.s.tip_for {
             let at_once = named.is_some() && self.s.tip.is_some();
-            (self.s.tip_for, self.s.tip) = (named, named.filter(|_| at_once));
             self.out.push(match named {
                 Some(_) if !at_once => Effect::Timer(TimerId::Tip, TIP_MS),
                 _ => Effect::CancelTimer(TimerId::Tip),
             });
+            (self.s.tip_for, self.s.tip) = (named.clone(), named.filter(|_| at_once));
         }
     }
 
@@ -308,6 +309,7 @@ impl Cx<'_> {
         }
         let t = s.t();
         let hint = |text| Some(Tip::Hint { text, by });
+        let note = |first, second| Tip::Note { first, second, by };
         match target {
             Target::Tab(id) if !s.busy() => s.folder(*id).filter(|f| !self.name_shown(f)).map(|f| Tip::Name(f.id)),
             // While a search is on, the same target is the field the words are typed in.
@@ -316,6 +318,28 @@ impl Cx<'_> {
             Target::ViewButton => hint(t.view),
             Target::NewFolder => hint(t.new_folder),
             Target::Back => hint(t.back),
+            Target::CopyPath => hint(t.copy_path),
+            // A place on the way down says the whole way to it; the dots, the way to
+            // the last place they stand for.
+            Target::Crumb(depth) => s.dir_at(*depth).map(|dir| note(dir.to_string_lossy().into_owned(), String::new())),
+            Target::CrumbDots => {
+                let hidden = s.open.as_ref().map_or(0, |open| open.rel.len().saturating_sub(2));
+                s.dir_at(hidden).map(|dir| note(dir.to_string_lossy().into_owned(), String::new()))
+            }
+            // An entry says its whole name, and what a table would say beside it.
+            Target::Item(name) if s.moving.is_none() => {
+                let open = s.open.as_ref().filter(|open| open.rename.is_none() && open.ask.is_none())?;
+                open.shown().iter().find(|entry| &entry.name == name).map(|entry| note(entry.leaf().to_owned(), self.known_of(entry)))
+            }
+            Target::PaneItem(level, name) if s.moving.is_none() => {
+                let above = s.open.as_ref().and_then(|open| open.panes.get(*level))?;
+                above
+                    .listing
+                    .entries()
+                    .iter()
+                    .find(|entry| &entry.name == name)
+                    .map(|entry| note(entry.leaf().to_owned(), self.known_of(entry)))
+            }
             Target::SearchClear => hint(t.close),
             Target::IconReset => hint(t.icon_reset),
             Target::PictureDelete(_) => hint(t.picture_delete),
@@ -323,6 +347,21 @@ impl Cx<'_> {
             Target::Button(ButtonKey::FetchFont) => hint(t.font_fetch_add),
             _ => None,
         }
+    }
+
+    /// What is known of an entry beside its name, in a line: where a search found it,
+    /// its kind, its size, when it was last changed. Whatever is not known is left out.
+    fn known_of(&self, entry: &Entry) -> String {
+        let lang = self.s.lang();
+        let kind = if entry.type_name.is_empty() && !entry.is_dir() {
+            split_ext(entry.leaf()).1.trim_start_matches('.').to_uppercase()
+        } else {
+            entry.type_name.to_string()
+        };
+        let size = if entry.is_dir() { String::new() } else { lang.size(entry.size) };
+        let changed = if entry.modified == 0 { String::new() } else { lang.date(entry.modified as i64 + i64::from(entry.zone)) };
+        let known = [entry.below().to_owned(), kind, size, changed];
+        known.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")
     }
 
     /// Whether the panel shows the folder's whole name.
@@ -388,7 +427,7 @@ impl Cx<'_> {
                 let dying = self.s.open.as_ref().map(|o| o.dying.clone()).unwrap_or_default();
                 self.recycle_items(&dying);
             }
-            TimerId::Tip => self.s.tip = self.s.tip_for,
+            TimerId::Tip => self.s.tip = self.s.tip_for.clone(),
             TimerId::Search => self.search_now(),
             TimerId::UpdateCheck => {
                 self.look_for_update(false);
@@ -500,6 +539,7 @@ impl Cx<'_> {
             Target::Back => self.go_to_depth(self.s.open.as_ref().map_or(0, |o| o.rel.len().saturating_sub(1))),
             Target::Crumb(depth) => self.go_to_depth(depth),
             Target::CrumbDots => self.open_menu(MenuKind::Crumbs, Anchor::Under(p.rect)),
+            Target::CopyPath => self.copy_path(None),
             Target::NewFolder => self.new_folder(),
             Target::SearchButton => self.start_search(),
             Target::SearchClear => self.end_search(),
@@ -758,6 +798,9 @@ impl Cx<'_> {
             Key::Char('f') if only(true, false, false) => self.start_search(),
             Key::F3 if plain => self.start_search(),
             Key::Char('n') if only(true, true, false) => self.new_folder(),
+            // As in File Explorer: the path of the entry the keyboard is on, or with
+            // none, of the directory itself.
+            Key::Char('c') if only(true, true, false) => self.copy_path(here.as_deref()),
             Key::F5 if plain => {
                 self.refresh();
                 self.count_all();
@@ -840,6 +883,15 @@ impl Cx<'_> {
         let Some(dir) = self.s.open_dir() else { return };
         self.close_folder();
         self.out.push(Effect::Properties(dir.join(name)));
+    }
+
+    /// Puts a path on the clipboard: of the entry called `name` in the directory the
+    /// window is in, or of that directory itself.
+    fn copy_path(&mut self, name: Option<&str>) {
+        let Some(dir) = self.s.open_dir() else { return };
+        let path = name.map_or(dir.clone(), |name| dir.join(name));
+        self.out.push(Effect::CopyText(path.to_string_lossy().into_owned()));
+        self.toast(self.s.t().toast_path_copied.to_owned(), None);
     }
 
     fn start_search(&mut self) {
@@ -2198,6 +2250,7 @@ impl Cx<'_> {
                 }
             }
             MenuAction::Properties(name) => self.properties_of(&name),
+            MenuAction::CopyPath(name) => self.copy_path(Some(&name)),
             MenuAction::ExploreTab(id) => {
                 if let Some(folder) = self.s.folder(id) {
                     self.out.push(Effect::Open(folder.path.clone()));

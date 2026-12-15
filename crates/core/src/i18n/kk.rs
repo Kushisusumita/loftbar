@@ -165,6 +165,7 @@ pub const KK: Strings = Strings {
     icon_item: "Белгіше…",
     choose_icon: "Белгішені таңдаңыз",
     show_in_explorer: "Шолғышта көрсету",
+    copy_path: "Жолды көшіру",
     properties: "Сипаттар",
     drop_to_add: "Панельге қосу үшін жіберіңіз",
     open_in_explorer: "Шолғышта ашу",
@@ -236,6 +237,7 @@ pub const KK: Strings = Strings {
     toast_too_many: "Бұдан көп қалта қосуға болмайды",
     toast_imported: "Параметрлер импортталды",
     toast_exported: "Параметрлер файлға сақталды",
+    toast_path_copied: "Жол көшірілді",
     toast_import_failed: "Параметрлер файлын оқу мүмкін болмады",
 
     confirm_reset_title: "Параметрлерді ысыру керек пе?",

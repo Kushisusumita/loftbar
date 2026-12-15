@@ -404,7 +404,7 @@ pub struct DropOver {
 }
 
 /// What a tooltip says, and beside what.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tip {
     /// What letting go of the files held over the panel's own ground does, said beside it.
     Invite,
@@ -412,6 +412,10 @@ pub enum Tip {
     Name(TabId),
     /// What a button without words does, said below it. `by` is the button, on screen.
     Hint { text: &'static str, by: Rect },
+    /// What there is to know about a thing in a folder window, said below it: its whole
+    /// name or its whole path, which its place may be too narrow to show, and under
+    /// that, if anything, what else is known of it.
+    Note { first: String, second: String, by: Rect },
 }
 
 /// What a look at a folder's directory found.
@@ -721,7 +725,7 @@ impl AppState {
     /// What a tooltip says now. Files held over the panel's own ground are invited onto
     /// it, whatever the pointer rested on before.
     pub fn said(&self) -> Option<Tip> {
-        if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip }
+        if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip.clone() }
     }
 
     /// Whether files can be let go on the program's windows and carried out of them
@@ -1032,6 +1036,8 @@ pub enum Effect {
     Open(PathBuf),
     /// Show a file or folder in File Explorer, selected in the folder it lies in.
     Reveal(PathBuf),
+    /// Put these words on the clipboard.
+    CopyText(String),
     /// Ask for a picture file to add to the user's own.
     PickPicture,
     /// Delete the picture of the user's own that is kept under this name.

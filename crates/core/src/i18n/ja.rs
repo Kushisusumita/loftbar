@@ -165,6 +165,7 @@ pub const JA: Strings = Strings {
     icon_item: "アイコン…",
     choose_icon: "アイコンの選択",
     show_in_explorer: "エクスプローラーで表示",
+    copy_path: "パスをコピー",
     properties: "プロパティ",
     drop_to_add: "ドロップしてパネルに追加",
     open_in_explorer: "エクスプローラーで開く",
@@ -236,6 +237,7 @@ pub const JA: Strings = Strings {
     toast_too_many: "これ以上フォルダーを追加できません",
     toast_imported: "設定をインポートしました",
     toast_exported: "設定をファイルに保存しました",
+    toast_path_copied: "パスをコピーしました",
     toast_import_failed: "設定ファイルを読み込めませんでした",
 
     confirm_reset_title: "設定をリセットしますか?",

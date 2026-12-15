@@ -241,6 +241,8 @@ pub enum Icon {
     Rows,
     /// A list: names in two columns, a mark before each.
     Names,
+    /// Two sheets, one behind the other: a copy.
+    Copy,
 }
 
 impl Icon {
@@ -436,7 +438,7 @@ impl Icon {
     ];
 
     /// Icons the interface draws itself with.
-    pub const GLYPHS: [Icon; 36] = [
+    pub const GLYPHS: [Icon; 37] = [
         Icon::Tune,
         Icon::Wide,
         Icon::Pen,
@@ -473,11 +475,12 @@ impl Icon {
         Icon::Columns,
         Icon::Rows,
         Icon::Names,
+        Icon::Copy,
     ];
 
     /// The variant declared last.
     #[cfg(test)]
-    const LAST: Icon = Icon::Names;
+    const LAST: Icon = Icon::Copy;
 
     pub const fn path(self) -> &'static str {
         match self {
@@ -718,6 +721,7 @@ impl Icon {
             Icon::More => "M6 12h.01M12 12h.01M18 12h.01",
             Icon::Check => "M5 12.5l4.5 4.5L19 7.5",
             Icon::List => "M4 7h12M4 12h12M4 17h7M15.5 15l2.5 2.5 2.5-2.5",
+            Icon::Copy => "M9 9h10v11H9zM15 9V4.5H5V16h4",
             Icon::Names => {
                 "M4 7h.01M7.5 7h4M4 12h.01M7.5 12h4M4 17h.01M7.5 17h4M14.5 7h.01M18 7h2.5M14.5 12h.01M18 12h2.5M14.5 17h.01M18 17h2.5"
             }

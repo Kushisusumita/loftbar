@@ -165,6 +165,7 @@ pub const EN: Strings = Strings {
     icon_item: "Icon…",
     choose_icon: "Choose an icon",
     show_in_explorer: "Show in File Explorer",
+    copy_path: "Copy path",
     properties: "Properties",
     drop_to_add: "Drop to add to the panel",
     open_in_explorer: "Open in File Explorer",
@@ -236,6 +237,7 @@ pub const EN: Strings = Strings {
     toast_too_many: "No more folders can be added",
     toast_imported: "Settings imported",
     toast_exported: "Settings saved to a file",
+    toast_path_copied: "Path copied",
     toast_import_failed: "The settings file could not be read",
 
     confirm_reset_title: "Reset settings?",

@@ -165,6 +165,7 @@ pub const UK: Strings = Strings {
     icon_item: "Значок…",
     choose_icon: "Виберіть значок",
     show_in_explorer: "Показати у Провіднику",
+    copy_path: "Копіювати шлях",
     properties: "Властивості",
     drop_to_add: "Відпустіть, щоб додати на панель",
     open_in_explorer: "Відкрити у Провіднику",
@@ -236,6 +237,7 @@ pub const UK: Strings = Strings {
     toast_too_many: "Більше папок додати не можна",
     toast_imported: "Налаштування імпортовано",
     toast_exported: "Налаштування збережено у файл",
+    toast_path_copied: "Шлях скопійовано",
     toast_import_failed: "Не вдалося прочитати файл налаштувань",
 
     confirm_reset_title: "Скинути налаштування?",

@@ -165,6 +165,7 @@ pub const RU: Strings = Strings {
     icon_item: "Значок…",
     choose_icon: "Выберите значок",
     show_in_explorer: "Показать в Проводнике",
+    copy_path: "Копировать путь",
     properties: "Свойства",
     drop_to_add: "Отпустите, чтобы добавить на панель",
     open_in_explorer: "Открыть в Проводнике",
@@ -236,6 +237,7 @@ pub const RU: Strings = Strings {
     toast_too_many: "Больше папок добавить нельзя",
     toast_imported: "Настройки импортированы",
     toast_exported: "Настройки сохранены в файл",
+    toast_path_copied: "Путь скопирован",
     toast_import_failed: "Файл настроек не удалось прочитать",
 
     confirm_reset_title: "Сбросить настройки?",
