@@ -346,6 +346,11 @@ pub struct Strings {
     pub autostart: &'static str,
     pub toasts: &'static str,
     pub toasts_hint: &'static str,
+    /// The keys that call the panel from any program.
+    pub hotkey: &'static str,
+    pub hotkey_hint: &'static str,
+    pub hotkey_off: &'static str,
+    pub err_hotkey: &'static str,
     pub export: &'static str,
     pub import: &'static str,
     pub quit: &'static str,

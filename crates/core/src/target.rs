@@ -219,6 +219,8 @@ pub enum RangeKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ButtonKey {
     Language,
+    /// Opens the choice of the keys that call the panel.
+    Hotkey,
     /// Opens the choice of the family the interface is written in.
     Font,
     /// Opens the field a Google Fonts link is put into.

@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use loftbar_core::config::{Config, FolderConfig, Position};
+use loftbar_core::config::{Config, FolderConfig, Hotkey, Position};
 use loftbar_core::i18n::{Lang, Strings, fill};
 use loftbar_core::model::{ICON_SOURCES, PICTURE_EXTS};
 use loftbar_core::release::Manifest;
@@ -17,7 +17,7 @@ use loftbar_core::update::update;
 use loftbar_core::view;
 use loftbar_platform::{
     AppBar, DropZone, EDIT_WINDOW, EdgeSensor, EditEvent, EditField, Event, FolderWatch, Gfx, Interaction, KnownFolder, Monitor, MouseKind,
-    Result, Slide, Surface, SurfaceKind, SystemWatch, WindowId,
+    Result, Shortcut, Slide, Surface, SurfaceKind, SystemWatch, WindowId,
 };
 
 use crate::fonts;
@@ -143,6 +143,21 @@ fn load_config(paths: &Paths, t: &Strings) -> Config {
         let _ = fs::copy(&paths.config, paths.config.with_extension("toml.bad"));
         fresh()
     })
+}
+
+/// The keys of a setting as Windows is asked for them.
+fn shortcut(keys: Hotkey) -> Option<Shortcut> {
+    // The numbers Windows knows the space bar and the key left of the figures under.
+    const SPACE: u16 = 0x20;
+    const BACKQUOTE: u16 = 0xC0;
+    let none = Shortcut { ctrl: false, alt: false, shift: false, win: false, key: SPACE };
+    match keys {
+        Hotkey::Off => None,
+        Hotkey::CtrlAltSpace => Some(Shortcut { ctrl: true, alt: true, ..none }),
+        Hotkey::CtrlShiftSpace => Some(Shortcut { ctrl: true, shift: true, ..none }),
+        Hotkey::AltBackquote => Some(Shortcut { alt: true, key: BACKQUOTE, ..none }),
+        Hotkey::WinAltSpace => Some(Shortcut { win: true, alt: true, ..none }),
+    }
 }
 
 fn system_toggles() -> SystemToggles {
@@ -403,6 +418,7 @@ impl Shell {
             }
             Event::Dropped(paths) => self.worker.send(Job::Dropped(paths)),
             Event::DragEnded => self.send(Msg::DragEnded),
+            Event::Shortcut => self.send(Msg::Hotkey),
             Event::ClipboardChanged => self.send(Msg::ClipboardChanged),
             Event::Pasted(taken) => self.send(Msg::Pasted(taken)),
             Event::SystemChanged => loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS),
@@ -671,6 +687,11 @@ impl Shell {
             Effect::SetTaskbarAutoHide(on) => {
                 loftbar_platform::set_taskbar_auto_hide(on);
                 loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS);
+            }
+            Effect::SetHotkey(keys) => {
+                if loftbar_platform::set_shortcut(shortcut(keys)).is_err() {
+                    self.inbox.push_back(Msg::HotkeyRefused);
+                }
             }
             Effect::SetAutostart(on) => {
                 if let Err(error) = loftbar_platform::set_autostart(on) {

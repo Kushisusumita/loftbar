@@ -29,8 +29,8 @@ mod watch;
 mod window;
 
 pub use app::{
-    Event, InstanceGuard, MouseButton, MouseKind, Waker, ask_running_instance_to_quit, cancel_timer, foreground_is_ours, quit,
-    quit_at_once, run, set_timer, single_instance, summon_running_instance, waker,
+    Event, InstanceGuard, MouseButton, MouseKind, Shortcut, Waker, ask_running_instance_to_quit, cancel_timer, foreground_is_ours, quit,
+    quit_at_once, run, set_shortcut, set_timer, single_instance, summon_running_instance, waker,
 };
 pub use appbar::AppBar;
 pub use clipboard::{copy_files, paste_into, set_clipboard_text};

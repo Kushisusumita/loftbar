@@ -1,7 +1,7 @@
 //! What each menu offers. Items are derived from the state every time they are needed,
 //! so a menu can never show a choice the state no longer supports.
 
-use crate::config::{FolderOrder, GroupBy, SortBy, ViewMode};
+use crate::config::{FolderOrder, GroupBy, Hotkey, SortBy, ViewMode};
 use crate::i18n::{Language, Strings};
 use crate::icons::Icon;
 use crate::model::TabId;
@@ -50,6 +50,8 @@ pub enum MenuAction {
     /// Open the panel folder itself in File Explorer.
     ExploreTab(TabId),
     SetLanguage(Language),
+    /// The keys that call the panel from any program; none switches them off.
+    SetHotkey(Hotkey),
     SortBy(SortBy),
     SortDescending(bool),
     /// Where folders stand among files.
@@ -137,6 +139,7 @@ pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
         MenuKind::AllFolders => Some(t.all_folders),
         MenuKind::AddFolder => Some(t.add_to_panel),
         MenuKind::Languages => Some(t.language),
+        MenuKind::Hotkeys => Some(t.hotkey),
         MenuKind::View => Some(t.view),
         MenuKind::Fonts => Some(t.font),
         MenuKind::GoogleFonts => Some(t.fonts_fetched),
@@ -197,6 +200,7 @@ pub fn menu_items(s: &AppState) -> Vec<MenuItem> {
         MenuKind::Item(name) => item_menu(s, name),
         MenuKind::Window => window_menu(s),
         MenuKind::Languages => languages_menu(s),
+        MenuKind::Hotkeys => hotkeys_menu(s),
         MenuKind::Sort => sort_menu(s),
         MenuKind::View => view_menu(s),
         MenuKind::Fonts => fonts_menu(s),
@@ -429,6 +433,14 @@ fn view_menu(s: &AppState) -> Vec<MenuItem> {
     };
     let entry = |view: &ViewMode| item(named(*view).0, named(*view).1, MenuAction::SetView(*view)).checked(s.behavior.view == *view);
     ViewMode::ALL.iter().map(entry).collect()
+}
+
+fn hotkeys_menu(s: &AppState) -> Vec<MenuItem> {
+    let named = |keys: &Hotkey| {
+        let (label, icon) = keys.keys().map_or((s.t().hotkey_off, Icon::Minus), |written| (written, Icon::Keyboard));
+        item(label, icon, MenuAction::SetHotkey(*keys)).checked(s.behavior.hotkey == *keys)
+    };
+    Hotkey::ALL.iter().map(named).collect()
 }
 
 fn languages_menu(s: &AppState) -> Vec<MenuItem> {

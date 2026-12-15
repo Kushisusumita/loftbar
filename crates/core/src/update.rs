@@ -7,7 +7,7 @@ use crate::config::{
     Accent, BarHeight, BarOpacity, Blur, FontSize, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name,
 };
 use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, MosaicColumns, Position, Shape, SortBy, Theme, ViewMode};
-use crate::config::{Density, ICON_STEP, IconSize};
+use crate::config::{Density, Hotkey, ICON_STEP, IconSize};
 use crate::geom::{Point, Rect};
 use crate::i18n::fill;
 use crate::icons::Icon;
@@ -64,10 +64,16 @@ pub const MATERIALS: [(u8, u8, u8); 4] = [(62, 62, 28), (82, 84, 48), (36, 50, 1
 pub fn update(s: &mut AppState, msg: Msg, measure: &dyn TextMeasure) -> Vec<Effect> {
     let searched = |s: &AppState| s.open.as_ref().filter(|open| open.searched()).and_then(|_| s.open_dir());
     let before = searched(s);
+    // The keys that call the panel are asked of Windows at the start, and again
+    // whenever the settings come to name other keys, however they came to.
+    let keys = if msg == Msg::Started { Hotkey::Off } else { s.behavior.hotkey };
     let mut cx = Cx { s, out: Vec::new(), measure };
     cx.handle(msg);
     cx.restart_if_due();
     cx.ask_for_sizes();
+    if cx.s.behavior.hotkey != keys {
+        cx.out.push(Effect::SetHotkey(cx.s.behavior.hotkey));
+    }
     // A search whose folder window has closed, moved on or dropped it is not waited for.
     if before.is_some() && before != searched(cx.s) {
         cx.out.push(Effect::StopSearch);
@@ -240,6 +246,13 @@ impl Cx<'_> {
                     self.s.dropping = None;
                     self.out.push(Effect::CancelTimer(TimerId::Spring));
                 }
+            }
+            Msg::Hotkey => self.call(),
+            // The keys stay with whoever has them, and the settings say so.
+            Msg::HotkeyRefused => {
+                self.s.behavior.hotkey = Hotkey::Off;
+                self.alert(self.s.t().err_hotkey.to_owned());
+                self.save();
             }
             // Whatever is on the clipboard now, it is not what was cut here.
             Msg::ClipboardChanged => self.s.cut.clear(),
@@ -1196,6 +1209,22 @@ impl Cx<'_> {
         }
     }
 
+    /// The keys that call the panel were pressed. The folder that was open last comes
+    /// back, or the first of the panel, with the search ready to be typed into; pressed
+    /// with a folder open, they put it away.
+    fn call(&mut self) {
+        if self.s.open.is_some() {
+            return self.close_folder();
+        }
+        let on_panel: Vec<TabId> = self.s.on_panel().map(|folder| folder.id).collect();
+        let wanted = self.s.last_tab.filter(|id| on_panel.contains(id)).or(on_panel.first().copied());
+        if let Some(id) = wanted {
+            self.s.settings = None;
+            self.open_tab(id);
+            self.start_search();
+        }
+    }
+
     fn close_folder(&mut self) {
         self.quiet();
         self.s.open = None;
@@ -1230,6 +1259,7 @@ impl Cx<'_> {
             groups: Vec::new(),
             generation: self.s.generation,
         });
+        self.s.last_tab = Some(id);
         self.reveal_tab(id);
         self.out.push(Effect::ListDir(dir));
     }
@@ -2371,6 +2401,10 @@ impl Cx<'_> {
                     menu.cursor = Some(index);
                 }
             }
+            MenuAction::SetHotkey(keys) => {
+                self.s.behavior.hotkey = keys;
+                self.save();
+            }
             MenuAction::SetLanguage(language) => {
                 self.s.language = language;
                 self.s.rename_starter_folders();
@@ -2724,6 +2758,7 @@ impl Cx<'_> {
     fn press(&mut self, key: ButtonKey, at: Rect) {
         match key {
             ButtonKey::Language => self.open_menu(MenuKind::Languages, Anchor::Under(at)),
+            ButtonKey::Hotkey => self.open_menu(MenuKind::Hotkeys, Anchor::Under(at)),
             ButtonKey::Font => self.open_menu(MenuKind::Fonts, Anchor::Under(at)),
             ButtonKey::GoogleFont if !self.s.fonts_fetched.is_empty() => self.open_menu(MenuKind::GoogleFonts, Anchor::Under(at)),
             ButtonKey::GoogleFont => {}
