@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9PFFZ0F0TV2S?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get Loftbar from Microsoft Store"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/Kushisusumita/loftbar/actions/workflows/ci.yml"><img src="https://github.com/Kushisusumita/loftbar/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/Kushisusumita/loftbar/releases/latest"><img src="https://img.shields.io/github/v/release/Kushisusumita/loftbar?label=release" alt="Latest release"></a>
   <a href="https://github.com/Kushisusumita/loftbar/releases"><img src="https://img.shields.io/github/downloads/Kushisusumita/loftbar/total" alt="Downloads"></a>
@@ -91,9 +95,10 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 
 ### From Microsoft Store
 
-Loftbar is being published to Microsoft Store; the link goes here as soon as the listing is live.
-The Store copy is signed by Microsoft, so Windows installs it without a SmartScreen warning, and the
-Store keeps it up to date. Removing it is the same as for any Store app: **Settings → Apps**.
+Get Loftbar from [its page in Microsoft Store](https://apps.microsoft.com/detail/9PFFZ0F0TV2S), or
+open the Microsoft Store app and search for LoftBar. The Store copy is signed by Microsoft, so
+Windows installs it without a SmartScreen warning, and the Store keeps it up to date. Removing it is
+the same as for any Store app: **Settings → Apps**.
 
 ### From GitHub
 
