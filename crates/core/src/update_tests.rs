@@ -2036,7 +2036,7 @@ fn the_buttons_of_a_folder_window_say_what_they_do_and_one_hint_leads_to_the_nex
     assert_eq!(app.pointer(PointerKind::Enter, Target::NewFolder), vec![Effect::CancelTimer(TimerId::Tip)]);
     assert_eq!(app.s.tip, Some(Tip::Hint { text: "Новая папка", by }), "said at once: the pause was before the first");
     app.send(Msg::PointerLeft);
-    assert_eq!((app.s.tip, app.s.tip_for), (None, None), "gone with the pointer");
+    assert_eq!((&app.s.tip, &app.s.tip_for), (&None, &None), "gone with the pointer");
 
     app.pointer(PointerKind::Enter, Target::SearchButton);
     app.send(Msg::Timer(TimerId::Tip));
@@ -2167,7 +2167,7 @@ fn what_a_search_found_can_be_opened_but_not_changed_from_there() {
     let entries = vec![file("Архив\\2024\\Отчёт.docx"), dir("Архив\\Отчёты")];
     app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries });
     app.context(Target::Item("Архив\\2024\\Отчёт.docx".into()));
-    assert_eq!(app.labels(), ["Открыть", "Показать в Проводнике", "Свойства"]);
+    assert_eq!(app.labels(), ["Открыть", "Показать в Проводнике", "Копировать путь", "Свойства"]);
     assert_eq!(app.pick("Показать в Проводнике"), vec![Effect::Reveal("C:\\Работа\\Архив\\2024\\Отчёт.docx".into())]);
 
     // A folder that was found is entered where it lies, and the search is over.
@@ -4189,4 +4189,109 @@ fn the_keyboard_walks_rows_from_one_group_into_the_next() {
     // The first entries of a group are brought into view together with its name.
     assert_eq!(l.start_of(8), l.sections[1].top);
     assert!(l.start_of(8) < l.tile(8, 0.0).y - l.grid.y);
+}
+
+// ── The path and what is said about things ──────────────────────────────────────
+
+fn rest_on(app: &mut App, target: Target) -> Rect {
+    let by = Rect::new(90.0, 2.0, 44.0, 44.0);
+    app.pointer(PointerKind::Enter, target);
+    app.send(Msg::Timer(TimerId::Tip));
+    by
+}
+
+#[test]
+fn the_path_is_copied_from_the_button_after_it_from_the_keyboard_and_from_an_entrys_menu() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::Item("Архив".into()));
+    app.list(vec![file("старое.txt")]);
+    assert!(flyout_scene(&app).has_hit(&Target::CopyPath), "the button stands after the path");
+    let effects = app.click(Target::CopyPath);
+    assert!(effects.contains(&Effect::CopyText("C:\\Работа\\Архив".into())), "{effects:?}");
+    assert_eq!(app.toast_text(), "Путь скопирован");
+    // Ctrl+Shift+C, as in File Explorer: the directory, or the entry the keyboard is on.
+    let shifted = Mods { ctrl: true, shift: true, alt: false };
+    assert!(app.key_with(Key::Char('c'), shifted).contains(&Effect::CopyText("C:\\Работа\\Архив".into())));
+    app.key(Key::Down);
+    assert!(app.key_with(Key::Char('c'), shifted).contains(&Effect::CopyText("C:\\Работа\\Архив\\старое.txt".into())));
+    let effects = app.item_menu("старое.txt", "Копировать путь");
+    assert!(effects.contains(&Effect::CopyText("C:\\Работа\\Архив\\старое.txt".into())));
+    // Without toasts the path is copied all the same, and nothing is said.
+    app.s.behavior.toasts = false;
+    app.s.toast = None;
+    assert!(app.click(Target::CopyPath).contains(&Effect::CopyText("C:\\Работа\\Архив".into())));
+    assert!(app.s.toast.is_none());
+}
+
+#[test]
+fn a_place_in_the_path_says_the_whole_way_to_it_and_the_button_after_it_what_it_does() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    for (level, name) in ["Архив", "2024", "Квартал", "Отчёты"].iter().enumerate() {
+        app.click(Target::Item((*name).into()));
+        let inside = if level < 3 { dir(["2024", "Квартал", "Отчёты"][level]) } else { file("итог.txt") };
+        app.list(vec![inside]);
+    }
+    let by = rest_on(&mut app, Target::Crumb(4));
+    let said = |text: &str| Some(Tip::Note { first: text.into(), second: String::new(), by });
+    assert_eq!(app.s.tip, said("C:\\Работа\\Архив\\2024\\Квартал\\Отчёты"), "the place one is in says where that is");
+    rest_on(&mut app, Target::Crumb(3));
+    assert_eq!(app.s.tip, said("C:\\Работа\\Архив\\2024\\Квартал"));
+    rest_on(&mut app, Target::CrumbDots);
+    assert_eq!(app.s.tip, said("C:\\Работа\\Архив\\2024"), "the dots stand for the way down to here");
+    rest_on(&mut app, Target::CopyPath);
+    assert_eq!(app.s.tip, Some(Tip::Hint { text: "Копировать путь", by }));
+    // The place one is in can be rested on, and leads nowhere.
+    let scene = flyout_scene(&app);
+    assert!(scene.has_hit(&Target::Crumb(4)));
+    app.click(Target::Crumb(4));
+    assert_eq!(app.open().rel.len(), 4);
+}
+
+#[test]
+fn an_entry_says_its_whole_name_and_what_else_is_known_of_it() {
+    let mut app = App::new();
+    let report = Entry {
+        size: 3_145_728,
+        modified: 1_757_243_100,
+        zone: 3 * 3600,
+        type_name: "Документ".into(),
+        ..file("Очень длинное имя отчёта.docx")
+    };
+    app.open_with(WORK, vec![dir("Архив"), report, file("без всего")]);
+    let by = rest_on(&mut app, Target::Item("Очень длинное имя отчёта.docx".into()));
+    let note = |first: &str, second: &str| Some(Tip::Note { first: first.into(), second: second.into(), by });
+    assert_eq!(app.s.tip, note("Очень длинное имя отчёта.docx", "Документ · 3,0 МБ · 07.09.2025 14:05"));
+    rest_on(&mut app, Target::Item("Архив".into()));
+    assert_eq!(app.s.tip, note("Архив", ""), "a folder nothing more is known of says its name");
+    rest_on(&mut app, Target::Item("без всего".into()));
+    assert_eq!(app.s.tip, note("без всего", "0 Б"));
+    // With the extensions put away, the tooltip still says the name whole.
+    app.s.behavior.extensions = false;
+    rest_on(&mut app, Target::Flyout);
+    assert_eq!(app.s.tip, None, "nothing is said over the ground of the window");
+    rest_on(&mut app, Target::Item("Очень длинное имя отчёта.docx".into()));
+    assert!(matches!(&app.s.tip, Some(Tip::Note { first, .. }) if first == "Очень длинное имя отчёта.docx"));
+    // Not while the entry is being renamed, and not when tooltips are switched off.
+    app.item_menu("без всего", "Переименовать");
+    rest_on(&mut app, Target::Item("без всего".into()));
+    assert_eq!(app.s.tip, None);
+    app.send(Msg::Dismiss);
+    app.s.behavior.tooltips = false;
+    rest_on(&mut app, Target::Item("Архив".into()));
+    assert_eq!(app.s.tip, None);
+}
+
+#[test]
+fn what_a_search_found_says_where_it_lies_in_its_tooltip() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "отч".into(), entries: vec![file("Архив\\2023\\Отчёт.docx")]
+    });
+    let by = rest_on(&mut app, Target::Item("Архив\\2023\\Отчёт.docx".into()));
+    assert_eq!(app.s.tip, Some(Tip::Note { first: "Отчёт.docx".into(), second: "Архив\\2023 · DOCX · 0 Б".into(), by }));
 }

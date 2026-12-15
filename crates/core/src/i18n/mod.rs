@@ -398,6 +398,7 @@ pub struct Strings {
     pub icon_item: &'static str,
     pub choose_icon: &'static str,
     pub show_in_explorer: &'static str,
+    pub copy_path: &'static str,
     pub properties: &'static str,
     pub drop_to_add: &'static str,
     pub open_in_explorer: &'static str,
@@ -475,6 +476,7 @@ pub struct Strings {
     pub toast_too_many: &'static str,
     pub toast_imported: &'static str,
     pub toast_exported: &'static str,
+    pub toast_path_copied: &'static str,
     pub toast_import_failed: &'static str,
 
     // Questions before something that cannot be taken back lightly

@@ -165,6 +165,7 @@ pub const KO: Strings = Strings {
     icon_item: "아이콘…",
     choose_icon: "아이콘 선택",
     show_in_explorer: "파일 탐색기에서 보기",
+    copy_path: "경로 복사",
     properties: "속성",
     drop_to_add: "놓으면 패널에 추가됩니다",
     open_in_explorer: "파일 탐색기에서 열기",
@@ -236,6 +237,7 @@ pub const KO: Strings = Strings {
     toast_too_many: "폴더를 더 추가할 수 없습니다",
     toast_imported: "설정을 가져왔습니다",
     toast_exported: "설정을 파일로 저장했습니다",
+    toast_path_copied: "경로를 복사했습니다",
     toast_import_failed: "설정 파일을 읽을 수 없습니다",
 
     confirm_reset_title: "설정을 초기화하시겠습니까?",

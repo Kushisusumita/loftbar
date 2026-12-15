@@ -33,6 +33,8 @@ pub enum MenuAction {
     /// Show the item in File Explorer, in the folder it lies in.
     RevealItem(String),
     Properties(String),
+    /// Put the whole path of the item on the clipboard.
+    CopyPath(String),
     /// Open the panel folder itself in File Explorer.
     ExploreTab(TabId),
     SetLanguage(Language),
@@ -265,6 +267,7 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
         return vec![
             item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
             item(t.show_in_explorer, Icon::FolderOpen, MenuAction::RevealItem(owned())),
+            item(t.copy_path, Icon::Copy, MenuAction::CopyPath(owned())),
             item(t.properties, Icon::Info, MenuAction::Properties(owned())),
         ];
     }
@@ -285,6 +288,7 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
         items.push(item(t.icon_item, Icon::Star, MenuAction::ChooseIcon(IconFor::Path(dir.join(name)))));
     }
     items.push(item(t.show_in_explorer, Icon::FolderOpen, MenuAction::RevealItem(owned())));
+    items.push(item(t.copy_path, Icon::Copy, MenuAction::CopyPath(owned())));
     items.push(item(t.properties, Icon::Info, MenuAction::Properties(owned())));
     items.push(item(t.delete, Icon::Bin, MenuAction::DeleteItem(owned())).danger().separated());
     items
