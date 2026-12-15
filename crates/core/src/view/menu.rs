@@ -1,13 +1,14 @@
 //! The pop-up menu, and the two pickers that open in its place: icons and colours.
 
 use crate::color::{Hsv, Rgba, parse_color};
+use crate::config::{Density, MosaicColumns, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::icons::Icon;
 use crate::menu::{MenuItem, menu_items, menu_title};
 use crate::scene::{BODY, Builder, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure};
 use crate::state::{Anchor, AppState, IconFor, MenuKind, Surface, same_path};
-use crate::target::Target;
-use crate::view::{Frame, SCROLL_STRIP, scroll_bar};
+use crate::target::{RangeKey, SegKey, SwitchKey, Target};
+use crate::view::{Frame, SCROLL_STRIP, Segments, flyout, scroll_bar, segmented, slider, toggle};
 
 const WIDTH: f32 = 236.0;
 const PAD: f32 = 6.0;
@@ -38,6 +39,18 @@ const KNOB: f32 = 16.0;
 const FIELD_H: f32 = 36.0;
 const HINT_H: f32 = 22.0;
 
+/// The choice of a view: how wide it is, the strip the views stand in side by side,
+/// the room under it, the words over the control that sizes what the view shows, and
+/// the control itself.
+const VIEW_W: f32 = 340.0;
+const VIEW_STRIP: f32 = 58.0;
+const VIEW_GAP: f32 = 8.0;
+const VIEW_WORDS: f32 = 26.0;
+const VIEW_CONTROL: f32 = 36.0;
+/// What the choice of a view holds under its title, from top to bottom: the views, the
+/// size of what they show, and the two switches for what is shown of the files.
+const VIEW_CONTENT: f32 = VIEW_STRIP + VIEW_GAP + VIEW_WORDS + VIEW_CONTROL + RULE_H + 2.0 * ITEM_H;
+
 /// Every hue in turn, for the line the hue is chosen on.
 fn hues() -> Vec<(f32, Rgba)> {
     (0..=6).map(|step| (step as f32 / 6.0, Hsv { h: step as f32 * 60.0, s: 1.0, v: 1.0 }.color())).collect()
@@ -50,6 +63,8 @@ enum Body {
     Icons(Icon, Option<String>),
     Colors,
     Link,
+    /// The views of a folder window side by side, with what belongs to the one chosen.
+    View(Vec<MenuItem>),
 }
 
 struct MenuLayout {
@@ -98,6 +113,7 @@ fn layout(s: &AppState) -> Option<MenuLayout> {
             let width = PICKER_W + 2.0 * (PAD + 6.0);
             (Body::Colors, width, SPOT_H + 12.0 + HUE_ROW, f32::MAX, 10.0 + FIELD_H + HINT_H)
         }
+        MenuKind::View => (Body::View(menu_items(s)), VIEW_W, VIEW_CONTENT, f32::MAX, 0.0),
         _ => {
             let items = menu_items(s);
             if items.is_empty() {
@@ -181,6 +197,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
         Body::Icons(icon, picture) => icon_grid(&mut b, s, *icon, picture.as_deref(), l.list, scroll),
         Body::Colors => color_picker(&mut b, s, l.list),
         Body::Link => font_link(&mut b, s, l.list),
+        Body::View(views) => view_choice(&mut b, s, views, l.list, s.menu.as_ref().and_then(|m| m.cursor)),
     }
     // The bar lies over the right edge of the list, where rows keep clear of it.
     let lane = Rect { w: l.list.w - SCROLL_STRIP, ..l.list };
@@ -296,6 +313,86 @@ fn icon_grid(b: &mut Builder, s: &AppState, current: Icon, worn: Option<&str>, l
         b.lifting_icon(&target, cell.inset(8.0, 8.0), *icon, pal.icon, 1.6);
         b.end_group();
     }
+}
+
+/// The choice of a view. The views stand side by side, the one on show marked. Under
+/// them is what sizes the entries in that view: how close its lines stand, how large
+/// its icons are, how large its pictures. Last come the two things every view shows or
+/// leaves out: hidden entries, and the extensions of names.
+fn view_choice(b: &mut Builder, s: &AppState, views: &[MenuItem], list: Rect, cursor: Option<usize>) {
+    let (pal, t) = (b.pal, s.t());
+    let strip = Rect::new(list.x + 4.0, list.y, list.w - 8.0, VIEW_STRIP);
+    b.part(&Target::Menu, strip, Paint::Fill { color: pal.well, radius: 8.0 });
+    let cell_w = (strip.w - 4.0) / views.len().max(1) as f32;
+    let cell = |index: usize| Rect::new((strip.x + 2.0 + index as f32 * cell_w).round(), strip.y + 2.0, cell_w.round(), strip.h - 4.0);
+    // One mark for the view on show: it glides to the next one chosen.
+    if let Some(on) = views.iter().position(|view| view.checked) {
+        b.part(&Target::Menu, cell(on), Paint::Fill { color: pal.selected, radius: pal.control_radius }).glide = true;
+    }
+    for (index, view) in views.iter().enumerate() {
+        let (target, rect) = (Target::MenuItem(index), cell(index));
+        let ink = if view.checked { pal.selected_fg } else { pal.fg };
+        b.button(&target, rect, pal.control_radius, cursor == Some(index), None);
+        let glyph = Rect::new(rect.x + ((rect.w - 18.0) / 2.0).round(), rect.y + 8.0, 18.0, 18.0);
+        b.lifting_icon(&target, glyph, view.icon, ink, 1.6);
+        let name = Rect::new(rect.x + 2.0, rect.y + 30.0, rect.w - 4.0, SMALL.line());
+        b.part(&target, name, Paint::Text { text: view.label.clone(), style: SMALL, color: ink, align: HAlign::Center, wrap: false });
+    }
+
+    let words = Rect::new(list.x + 10.0, strip.bottom() + VIEW_GAP, list.w - 20.0, VIEW_WORDS);
+    let control = Rect::new(list.x + 4.0, words.bottom(), list.w - 8.0, VIEW_CONTROL);
+    let live = Some(None);
+    // What a slider is at is said beside its name, in the pixels a tile is wide.
+    let sized = |b: &mut Builder, name: &str, key: RangeKey, fraction: f32, px: f32| {
+        b.label(&Target::Menu, words, name, BODY, pal.fg, HAlign::Start);
+        b.label(&Target::Menu, words, &format!("{px:.0} px"), SMALL, pal.fg2, HAlign::End);
+        slider(b, key, fraction, control.inset(8.0, 0.0), 1.0, live);
+    };
+    match s.behavior.view {
+        ViewMode::Icons => sized(b, t.icon_size, RangeKey::IconSize, s.behavior.icon_size.fraction(), s.behavior.icon_size.as_f32()),
+        ViewMode::Mosaic => {
+            // The wall is sized by its columns: the fewer there are, the larger a picture.
+            let wide = flyout::layout(s, b.measure).map_or(0.0, |l| l.column_w);
+            sized(b, t.picture_size, RangeKey::PictureSize, 1.0 - s.behavior.mosaic_columns.fraction(), wide);
+        }
+        ViewMode::List | ViewMode::Details | ViewMode::Columns => {
+            b.label(&Target::Menu, words, t.density, BODY, pal.fg, HAlign::Start);
+            let options = [t.density_compact, t.density_standard, t.density_comfortable];
+            let selected = Density::ALL.iter().position(|density| *density == s.behavior.density);
+            segmented(b, Segments { key: SegKey::Density, options: &options, selected, closed: 0 }, control, 1.0, live);
+        }
+    }
+
+    let rule = Rect::new(list.x + 8.0, control.bottom() + 6.0, list.w - 16.0, 1.0);
+    b.deco(rule, Paint::Fill { color: pal.line, radius: 0.0 });
+    // The keys that do the same from the keyboard are written beside the words.
+    let switches = [
+        (SwitchKey::Hidden, t.show_hidden, s.behavior.show_hidden, Some("Ctrl+H")),
+        (SwitchKey::Extensions, t.show_extensions, s.behavior.extensions, None),
+    ];
+    let mut y = control.bottom() + RULE_H;
+    for (key, name, on, keys) in switches {
+        let (target, row) = (Target::Switch(key), Rect::new(list.x, y, list.w, ITEM_H));
+        y += ITEM_H;
+        b.button(&target, row, pal.control_radius, false, None);
+        let knob = Rect::new(row.right() - 10.0 - 40.0, row.y + ((row.h - 22.0) / 2.0).round(), 40.0, 22.0);
+        let mut words_end = knob.x - 10.0;
+        if let Some(keys) = keys {
+            let chip = Rect::new(words_end - b.width(keys, SMALL) - 12.0, row.y + 8.0, b.width(keys, SMALL) + 12.0, row.h - 16.0);
+            b.part(&target, chip, Paint::Fill { color: pal.well, radius: 5.0 });
+            b.label(&target, chip, keys, SMALL, pal.fg2, HAlign::Center);
+            words_end = chip.x - 8.0;
+        }
+        b.label(&target, Rect::new(row.x + 10.0, row.y, (words_end - row.x - 10.0).max(0.0), row.h), name, BODY, pal.fg, HAlign::Start);
+        toggle(b, target, knob, on, 1.0, live);
+    }
+}
+
+/// The columns the wall of pictures has with its slider `fraction` of the way along:
+/// the further along, the fewer the columns and the larger the pictures.
+pub fn mosaic_columns_at(fraction: f32) -> MosaicColumns {
+    let span = f32::from(MosaicColumns::MAX - MosaicColumns::MIN);
+    MosaicColumns::new(i64::from(MosaicColumns::MAX) - (fraction.clamp(0.0, 1.0) * span).round() as i64)
 }
 
 /// The field a Google Fonts link is put into, and a line saying what it takes.

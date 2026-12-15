@@ -187,6 +187,8 @@ pub enum SegKey {
     IconColor,
     FolderSize,
     Align,
+    /// How close the lines of a folder window stand.
+    Density,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -206,6 +208,10 @@ pub enum RangeKey {
     RevealDelay,
     NameLimit,
     FontSize,
+    /// How large the tiles of the view in icons are.
+    IconSize,
+    /// How large the pictures of the wall are: the fewer its columns, the larger.
+    PictureSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

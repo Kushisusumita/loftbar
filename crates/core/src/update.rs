@@ -478,7 +478,7 @@ impl Cx<'_> {
                 | Target::ColorHue
                 | Target::ColorField
                 | Target::ScrollBar(_)
-        );
+        ) || self.in_view_choice(&p.target);
         if self.s.menu.is_some() && !in_menu && !on_question {
             self.s.menu = None;
             return;
@@ -581,6 +581,18 @@ impl Cx<'_> {
         }
     }
 
+    /// Whether `target` is one of the controls the choice of a view holds beside the
+    /// views themselves, while that choice is open.
+    fn in_view_choice(&self, target: &Target) -> bool {
+        let held = matches!(
+            target,
+            Target::Seg(SegKey::Density, _)
+                | Target::Range(RangeKey::IconSize | RangeKey::PictureSize)
+                | Target::Switch(SwitchKey::Hidden | SwitchKey::Extensions)
+        );
+        held && matches!(self.s.menu, Some(Menu { kind: MenuKind::View, .. }))
+    }
+
     /// The scroll bar of `surface` was pressed or dragged to `fraction` of its length.
     fn scroll_to(&mut self, surface: Surface, fraction: f32) {
         match surface {
@@ -676,6 +688,9 @@ impl Cx<'_> {
             Key::Up | Key::Down if able.is_empty() => return self.wheel(Surface::Menu, if key == Key::Up { -KEY_STEP } else { KEY_STEP }),
             Key::Up => step(-1),
             Key::Down => step(1),
+            // The views stand side by side.
+            Key::Left if matches!(self.s.menu, Some(Menu { kind: MenuKind::View, .. })) => step(-1),
+            Key::Right if matches!(self.s.menu, Some(Menu { kind: MenuKind::View, .. })) => step(1),
             Key::Home => able.first().copied(),
             Key::End => able.last().copied(),
             _ => return,
@@ -2167,6 +2182,11 @@ impl Cx<'_> {
                     self.set_panes();
                 }
                 self.save();
+                // The choice stays open: what sizes the entries of this view is in it.
+                follow_with(self, MenuKind::View);
+                if let Some(menu) = &mut self.s.menu {
+                    menu.cursor = Some(index);
+                }
             }
             MenuAction::SetLanguage(language) => {
                 self.s.language = language;
@@ -2469,6 +2489,10 @@ impl Cx<'_> {
             (SegKey::Align, 0) => self.s.behavior.align = Align::Left,
             (SegKey::Align, 1) => self.s.behavior.align = Align::Center,
             (SegKey::Align, 2) => self.s.behavior.align = Align::Right,
+            (SegKey::Density, i) => {
+                let Some(density) = Density::ALL.get(usize::from(i)).copied() else { return };
+                return self.resize_entries(|b| b.density = density);
+            }
             _ => return,
         }
         self.s.strip_scroll = 0.0;
@@ -2499,6 +2523,8 @@ impl Cx<'_> {
     fn set_range(&mut self, key: RangeKey, fraction: f32) {
         let look = &mut self.s.look;
         match key {
+            RangeKey::IconSize => return self.resize_entries(|b| b.icon_size = IconSize::at_fraction(fraction, ICON_STEP)),
+            RangeKey::PictureSize => return self.resize_entries(|b| b.mosaic_columns = view::menu::mosaic_columns_at(fraction)),
             RangeKey::Gap => look.gap = Gap::at_fraction(fraction, 2),
             RangeKey::BarOpacity => look.bar_opacity = BarOpacity::at_fraction(fraction, 2),
             RangeKey::WinOpacity => look.win_opacity = WinOpacity::at_fraction(fraction, 2),
