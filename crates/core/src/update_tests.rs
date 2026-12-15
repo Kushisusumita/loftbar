@@ -2915,7 +2915,7 @@ fn edges_are_shared_where_monitors_meet_and_overlap() {
 fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is_on_it() {
     let mut app = App::new();
     app.click(Target::Gear);
-    app.click(Target::SettingsTab(SettingsTab::Look));
+    app.click(Target::SettingsTab(SettingsTab::Behavior));
     app.send(Msg::Neighbours(SharedEdges { left: true, ..SharedEdges::default() }));
     assert_eq!(app.s.look.position, Position::Top, "the top is free: nothing to do");
     app.send(Msg::Pointer(Pointer {
@@ -2926,8 +2926,6 @@ fn an_edge_with_a_monitor_beyond_it_cannot_be_chosen_and_is_left_if_the_panel_is
         mods: Mods::default(),
     }));
     assert_eq!(app.s.look.position, Position::Top, "the left edge is closed");
-    // The row lies below what a low screen shows of the tab at first.
-    app.s.screen = Size::new(1440.0, 1400.0);
     let scene = view::settings::build(&app.s, &MonoMeasure).expect("open").scene;
     assert!(!scene.has_hit(&Target::Seg(SegKey::Position, 1)) && scene.has_hit(&Target::Seg(SegKey::Position, 2)));
     assert!(scene.has_text("за недоступным краем — другой монитор"));
@@ -3621,7 +3619,7 @@ fn ctrl_h_brings_hidden_entries_into_view_and_everything_is_read_anew() {
 fn the_switch_for_hidden_entries_does_what_the_keys_do() {
     let mut app = App::new();
     app.click(Target::Gear);
-    app.click(Target::SettingsTab(SettingsTab::Behavior));
+    app.click(Target::SettingsTab(SettingsTab::Window));
     let effects = app.click(Target::Switch(SwitchKey::Hidden));
     assert!(app.s.behavior.show_hidden);
     assert!(effects.iter().any(|effect| matches!(effect, Effect::CountDir { .. })));
@@ -3648,7 +3646,7 @@ fn files_can_be_named_without_what_comes_after_the_last_dot() {
     assert!(texts(&app).contains("Отчёт.docx"));
 
     app.click(Target::Gear);
-    app.click(Target::SettingsTab(SettingsTab::Behavior));
+    app.click(Target::SettingsTab(SettingsTab::Window));
     app.click(Target::Switch(SwitchKey::Extensions));
     assert!(!app.s.behavior.extensions && app.saved());
     app.send(Msg::Dismiss);

@@ -225,12 +225,12 @@ pub struct Strings {
     pub settings_title: &'static str,
     pub tab_look: &'static str,
     pub tab_behavior: &'static str,
+    pub tab_window: &'static str,
     pub tab_folders: &'static str,
     pub tab_about: &'static str,
 
     // Headings inside the tabs
     pub section_colors: &'static str,
-    pub section_display: &'static str,
     pub section_panel: &'static str,
     pub section_windows: &'static str,
     pub section_navigation: &'static str,
@@ -238,7 +238,7 @@ pub struct Strings {
     pub section_files: &'static str,
     pub back: &'static str,
     pub close: &'static str,
-    pub section_window: &'static str,
+    pub section_buttons: &'static str,
     pub search_button: &'static str,
     pub sort_button: &'static str,
     pub new_folder_button: &'static str,
