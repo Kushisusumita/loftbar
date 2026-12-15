@@ -182,6 +182,7 @@ pub const EN: Strings = Strings {
     view_icons: "Icons",
     view_large: "Large icons",
     view_details: "Details",
+    view_list: "List",
     view_mosaic: "Mosaic",
     view_columns: "Columns",
     view_button: "View button",

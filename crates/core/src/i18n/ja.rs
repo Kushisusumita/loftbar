@@ -182,6 +182,7 @@ pub const JA: Strings = Strings {
     view_icons: "アイコン",
     view_large: "大アイコン",
     view_details: "詳細",
+    view_list: "一覧",
     view_mosaic: "モザイク",
     view_columns: "カラム",
     view_button: "表示ボタン",
