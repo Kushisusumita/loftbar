@@ -1,0 +1,114 @@
+name: Microsoft Store
+
+# Sends the Store package of a release (loftbar.msix) to Microsoft Store as a new submission
+# of LoftBar. The release workflow calls this after it publishes a release. Run by hand
+# (Actions → Microsoft Store → Run workflow) it sends the package of the release named.
+#
+# The Store certifies the submission and, once it passes, publishes it the way the app's
+# listing in Partner Center says (as soon as possible, unless that was changed there).
+#
+# Partner Center lets this workflow in through a Microsoft Entra application with the
+# Manager role (Account settings → User management → Microsoft Entra applications). Its
+# details are kept as four repository secrets: PARTNER_CENTER_TENANT_ID,
+# PARTNER_CENTER_SELLER_ID, PARTNER_CENTER_CLIENT_ID and PARTNER_CENTER_CLIENT_SECRET.
+# Until they are all set, this workflow sends nothing.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release whose package goes to the Store, such as v0.1.7
+        required: true
+        type: string
+    # Whoever calls this hands over these four and nothing else: no other secret of the
+    # repository is within reach of this workflow.
+    secrets:
+      PARTNER_CENTER_TENANT_ID:
+        required: false
+      PARTNER_CENTER_SELLER_ID:
+        required: false
+      PARTNER_CENTER_CLIENT_ID:
+        required: false
+      PARTNER_CENTER_CLIENT_SECRET:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release whose package goes to the Store, such as v0.1.7
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store
+  cancel-in-progress: false
+
+env:
+  # LoftBar's Store ID in Partner Center (Product management → Product identity).
+  STORE_ID: 9PFFZ0F0TV2S
+
+jobs:
+  submit:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      # The secrets are given to the two steps that need them, and to no other: the step
+      # that fetches the CLI runs without them.
+      - name: Partner Center access
+        id: access
+        shell: bash
+        env:
+          TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+        run: |
+          if [ -n "$TENANT_ID" ] && [ -n "$SELLER_ID" ] && [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The Partner Center secrets are not all set, so nothing goes to the Store."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the package of ${{ inputs.tag }}
+        if: steps.access.outputs.ready == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern loftbar.msix --dir dist
+
+      - name: Microsoft Store Developer CLI
+        if: steps.access.outputs.ready == 'true'
+        uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+        with:
+          # The CLI itself is named by its version too: a newer one is taken on purpose,
+          # not whenever one comes out.
+          version: v0.4.5
+
+      - name: Sign in to Partner Center
+        if: steps.access.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+        run: |
+          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # A new submission is made from the last published one, with this package in place of
+      # the old one; the listing, price and everything else stay as they are. A draft started
+      # by hand in Partner Center and not yet submitted is replaced.
+      - name: Submit ${{ inputs.tag }} to Microsoft Store
+        if: steps.access.outputs.ready == 'true'
+        shell: pwsh
+        run: |
+          msstore publish dist\loftbar.msix --appId $env:STORE_ID --replacePackages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

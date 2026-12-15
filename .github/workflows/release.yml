@@ -121,3 +121,19 @@ jobs:
           if [ -f dist/loftbar.msix ]; then files+=(dist/loftbar.msix); fi
           gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --title "Loftbar $VERSION" --generate-notes --verify-tag
+
+  # The package of the release just published goes to Microsoft Store as well.
+  store:
+    needs: release
+    if: github.event_name == 'push' && vars.MSIX_IDENTITY_NAME != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/store.yml
+    with:
+      tag: ${{ github.ref_name }}
+    # Only what the Store asks for goes with it: the key that signs releases stays here.
+    secrets:
+      PARTNER_CENTER_TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+      PARTNER_CENTER_SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+      PARTNER_CENTER_CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+      PARTNER_CENTER_CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
