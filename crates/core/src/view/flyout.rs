@@ -27,6 +27,8 @@ pub(crate) const TILE_GAP: f32 = 4.0;
 const PICKED: f32 = 0.3;
 /// How much of an entry that Windows hides is left to see.
 const HIDDEN: f32 = 0.55;
+/// How much is left to see of an entry that was cut and waits to be pasted elsewhere.
+const CUT: f32 = 0.5;
 /// A tile of the smallest icons, and what a tile of any size has around its picture:
 /// the room over it, and the name and the room under it.
 const TILE_H: f32 = 74.0;
@@ -1121,7 +1123,9 @@ fn panes(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &
             let icon = s.icon_of(&dir, entry, folder.icon);
             let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
             let enabled = carried.is_none() || (entry.is_dir() && !itself);
-            let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
+            let fade = if enabled { 1.0 } else { 0.4 }
+                * if entry.is_hidden() { HIDDEN } else { 1.0 }
+                * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 };
             let side = if entry.is_dir() && s.picture_of(&dir, entry).is_none() { kind.glyph } else { kind.icon };
             let glyph = Rect::new(rect.x + 8.0 + ((kind.icon - side) / 2.0).round(), rect.y + ((rect.h - side) / 2.0).round(), side, side);
             let picture = match (s.picture_of(&dir, entry), entry.is_dir()) {
@@ -1175,7 +1179,8 @@ fn panes(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &
                     hit.grab = settled && !open.dying.contains(&entry.name);
                 }
                 let lifts = !matches!(picture, Paint::FileIcon { thumb: true, .. });
-                b.part(&target, glyph, picture).hover = lifts.then(|| (target.clone(), HoverKind::Lift));
+                let drawn = b.part(&target, glyph, picture);
+                (drawn.opacity, drawn.hover) = (fade, lifts.then(|| (target.clone(), HoverKind::Lift)));
             } else {
                 b.part(&target, glyph, picture).opacity = fade;
             }
@@ -1238,7 +1243,9 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
         let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
         let enabled = carried.is_none() || (entry.is_dir() && !itself);
         // What Windows hides is shown paler, as File Explorer shows it.
-        let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
+        let fade = if enabled { 1.0 } else { 0.4 }
+            * if entry.is_hidden() { HIDDEN } else { 1.0 }
+            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 };
         let path = dir.join(&entry.name);
         let icon = s.icon_of(&dir, entry, folder.icon);
         let renamed = open.rename.as_ref().filter(|r| r.name == entry.name);
@@ -1465,7 +1472,9 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         let itself = carried.is_some_and(|m| m.names.contains(&entry.name) && move_block(m, &dir) == Some(MoveBlock::AlreadyHere));
         let enabled = carried.is_none() || (entry.is_dir() && !itself);
         // What Windows hides is shown paler, as File Explorer shows it.
-        let fade = if enabled { 1.0 } else { 0.4 } * if entry.is_hidden() { HIDDEN } else { 1.0 };
+        let fade = if enabled { 1.0 } else { 0.4 }
+            * if entry.is_hidden() { HIDDEN } else { 1.0 }
+            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 };
         if open.selected.contains(&entry.name) {
             // Picked out: the accent lies under it, whatever the pointer does.
             b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
@@ -1491,7 +1500,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
             // An icon lifts a little under the pointer. A picture fills the room it has:
             // lifted, an upright one would reach out of its tile.
             let lifts = !matches!(picture, Paint::FileIcon { thumb: true, .. });
-            b.part(&target, glyph, picture).hover = lifts.then(|| (target.clone(), HoverKind::Lift));
+            let drawn = b.part(&target, glyph, picture);
+            (drawn.opacity, drawn.hover) = (fade, lifts.then(|| (target.clone(), HoverKind::Lift)));
         } else {
             b.part(&target, glyph, picture).opacity = fade;
         }

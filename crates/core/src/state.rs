@@ -56,6 +56,9 @@ pub struct AppState {
     pub dropping: Option<DropOver>,
     /// What the program itself is carrying out of a folder window, until it is let go.
     pub carried: Vec<PathBuf>,
+    /// What was cut out of a folder window and waits on the clipboard to be pasted
+    /// somewhere: shown paler until it is, or until the clipboard holds something else.
+    pub cut: Vec<PathBuf>,
     /// What a tooltip is saying.
     pub tip: Option<Tip>,
     /// What a folder is dragged along is scrolling under it, step by step.
@@ -327,6 +330,8 @@ pub enum MenuKind {
     AddFolder,
     Crumbs,
     Item(String),
+    /// What can be done in the directory the folder window is in: opened on its ground.
+    Window,
     /// What the entries of the folder window are ordered by.
     Sort,
     Languages,
@@ -563,6 +568,7 @@ impl AppState {
             shared_edges: SharedEdges::default(),
             dropping: None,
             carried: Vec::new(),
+            cut: Vec::new(),
             system_folders: Vec::new(),
             fonts: Vec::new(),
             fonts_fetched: Vec::new(),
@@ -726,6 +732,11 @@ impl AppState {
     /// it, whatever the pointer rested on before.
     pub fn said(&self) -> Option<Tip> {
         if self.dropping_on(Surface::Panel) == Some(&Target::Panel) { Some(Tip::Invite) } else { self.tip.clone() }
+    }
+
+    /// Whether the entry called `name` in `dir` was cut and waits to be pasted elsewhere.
+    pub fn is_cut(&self, dir: &Path, name: &str) -> bool {
+        !self.cut.is_empty() && self.cut.contains(&dir.join(name))
     }
 
     /// Whether files can be let go on the program's windows and carried out of them
@@ -940,6 +951,10 @@ pub enum Msg {
     },
     /// What the program itself was carrying out was let go somewhere, or brought back.
     DragEnded,
+    /// Another program put something on the clipboard, or emptied it.
+    ClipboardChanged,
+    /// What was to be pasted has been; `false` when the clipboard held no files.
+    Pasted(bool),
     SystemLook(SystemLook),
     Toggles(SystemToggles),
     Screen {
@@ -1038,6 +1053,14 @@ pub enum Effect {
     Reveal(PathBuf),
     /// Put these words on the clipboard.
     CopyText(String),
+    /// Put these files and folders on the clipboard, as File Explorer does: to be
+    /// copied where they are pasted, or with `cut` to be moved there.
+    CopyFiles {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
+    /// Paste the files the clipboard holds into this directory.
+    Paste(PathBuf),
     /// Ask for a picture file to add to the user's own.
     PickPicture,
     /// Delete the picture of the user's own that is kept under this name.

@@ -403,6 +403,8 @@ impl Shell {
             }
             Event::Dropped(paths) => self.worker.send(Job::Dropped(paths)),
             Event::DragEnded => self.send(Msg::DragEnded),
+            Event::ClipboardChanged => self.send(Msg::ClipboardChanged),
+            Event::Pasted(taken) => self.send(Msg::Pasted(taken)),
             Event::SystemChanged => loftbar_platform::set_timer(SYSTEM_TIMER, SYSTEM_SETTLE_MS),
             // Windows is ending the session, or whoever removes the program asks it to
             // go: neither waits.
@@ -623,6 +625,12 @@ impl Shell {
                     self.notice(t.err_open, &error.to_string());
                 }
             }
+            Effect::CopyFiles { paths, cut } => {
+                if let Err(error) = loftbar_platform::copy_files(&paths, cut) {
+                    self.notice(t.err_failed, &error.to_string());
+                }
+            }
+            Effect::Paste(dir) => loftbar_platform::paste_into(dir),
             Effect::CopyText(text) => {
                 if let Err(error) = loftbar_platform::set_clipboard_text(&text) {
                     log::note(&format!("the clipboard did not take the text: {error}"));

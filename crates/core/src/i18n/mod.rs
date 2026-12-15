@@ -399,6 +399,9 @@ pub struct Strings {
     pub choose_icon: &'static str,
     pub show_in_explorer: &'static str,
     pub copy_path: &'static str,
+    pub copy: &'static str,
+    pub cut: &'static str,
+    pub paste: &'static str,
     pub properties: &'static str,
     pub drop_to_add: &'static str,
     pub open_in_explorer: &'static str,
@@ -477,6 +480,9 @@ pub struct Strings {
     pub toast_imported: &'static str,
     pub toast_exported: &'static str,
     pub toast_path_copied: &'static str,
+    pub toast_copied: &'static str,
+    pub toast_cut: &'static str,
+    pub toast_nothing_to_paste: &'static str,
     pub toast_import_failed: &'static str,
 
     // Questions before something that cannot be taken back lightly

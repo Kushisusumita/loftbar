@@ -33,7 +33,7 @@ pub use app::{
     quit_at_once, run, set_timer, single_instance, summon_running_instance, waker,
 };
 pub use appbar::AppBar;
-pub use clipboard::set_clipboard_text;
+pub use clipboard::{copy_files, paste_into, set_clipboard_text};
 pub use crypto::{PublicKey, Signature, sha256, verify};
 pub use drag::drag_out;
 pub use drop::DropZone;
