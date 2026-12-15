@@ -52,19 +52,29 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 - **Folder windows.** Nested navigation with breadcrumbs, the icons File Explorer shows for your files
   and programs, thumbnails for pictures and videos, rename in place, move, delete into the Windows
   Recycle Bin, and the Windows Properties window one click away. Pick several entries with Ctrl or
-  Shift and move or delete them together.
+  Shift and copy, move or delete them together. Rest the pointer on an entry for its whole name, kind,
+  size and date, or on a place in the path for the whole way to it; a button after the path copies it.
+- **Copy, cut and paste.** Ctrl+C, Ctrl+X and Ctrl+V work through the clipboard Windows itself uses,
+  so a file copied in a folder window is pasted in File Explorer and the other way round. What was cut
+  is shown paler until it is pasted.
+- **A look without opening.** The space bar shows the entry the keyboard is on in a window of its own:
+  a picture whole, the first lines of a text, or what is known of anything else. The arrows go on to
+  the next entry and the look goes with them. No program is started for it, and nothing of another
+  program's is asked to draw your files.
 - **Drag and drop, the way Windows does it.** Drag entries out of a folder window to the desktop, into
   File Explorer or onto any program that takes files. Drop files on a folder of the panel, on a folder
   in a folder window or on the window itself, and they go there: Windows moves or copies them, with
   its own Ctrl, Shift and right-button rules. A copy that is still under way is seen through when the
   program is closed. Hold files over a folder of the panel for a moment and it opens under them.
-- **Five ways to look at a folder.** Icons; large tiles, where pictures and videos show a picture of
-  themselves one can look at; a table with the date, kind and size of every entry, whose column
-  titles order the folder; a mosaic, a wall of pictures in which each keeps its own proportions,
-  with Ctrl and the wheel to bring them closer; or columns, as in the Finder of a Mac, where every
-  folder on the way down keeps a column of its own beside what is in it. A folder of thousands of
-  entries opens at once and scrolls smoothly: only what is in view is drawn and fetched. Hidden items
-  can be shown (Ctrl+H) and file name extensions put away.
+- **Five ways to look at a folder.** Icons of any size, where pictures and videos show a picture of
+  themselves; a list, names in columns that run down and on to the right, the most names in the least
+  room; a table with the date, kind and size of every entry, whose column titles order the folder;
+  columns, as in the Finder of a Mac, where every folder on the way down keeps a column of its own
+  beside what is in it; or a mosaic, a wall of pictures in which each keeps its own proportions. The
+  menu of views holds the size of the icons or of the pictures, and how close the lines stand; Ctrl
+  and the wheel change the same. A folder of thousands of entries opens at once and scrolls smoothly:
+  only what is in view is drawn and fetched. Hidden items can be shown (Ctrl+H) and file name
+  extensions put away.
 - **Keeps up with the disk.** A folder window shows what its directory holds now, not what it held
   when it was opened. A panel folder whose directory was renamed or moved on its drive is followed
   there, by whatever program it was moved. One whose directory has been deleted leaves the panel and
@@ -72,8 +82,13 @@ It runs in the background: no main window, no taskbar button, nothing in Alt+Tab
 - **Find and sort.** Search a folder and everything below it as you type, and get the answer at once:
   the names are read one time, kept ready, and kept true by the change journal of NTFS itself, which
   says where something changed, so nothing is walked twice. No administrator rights are asked for.
+  A search worth repeating can be kept on the panel, as a folder that opens already searched.
   Sort the way File Explorer does: by name, date modified, type, size, date created, extension,
-  attributes or the dimensions of pictures, either way round.
+  attributes or the dimensions of pictures, either way round, with folders before the files, always
+  first, or among them. Gather the entries into groups by any of the same, each under its name, with
+  folders in a group of their own if you like.
+- **From the keyboard, from anywhere.** Choose a shortcut in the settings, and it brings back the
+  folder that was open last with the search ready to be typed into, whatever program you are in.
 - **Make it yours.** Drag folders along the panel to reorder them, drop a folder (or a file, for the
   folder it lies in) on a free spot of the panel to add it, pick one of nearly two hundred icons
   for any folder or give it a picture of your own (an image, or the icon of a program). The buttons of
@@ -150,6 +165,11 @@ While a folder window, the settings or a menu has the keyboard:
 | F2, Delete | Rename the entry, delete it |
 | Menu key, Shift+F10 | The entry's menu; arrows and Enter work in every menu |
 | Alt+Enter, Ctrl+Enter | Windows Properties of the entry; show it in File Explorer |
+| Space | Look at the entry without opening it; again, or Esc, puts the look away |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste: the same clipboard File Explorer uses |
+| Ctrl+Shift+C | Copy the path of the entry, or of the folder when the keyboard is on none |
+| Ctrl+A, Ctrl+H | Pick everything; show or hide hidden items |
+| Ctrl and the wheel | Larger or smaller icons and pictures; lines further apart or closer |
 | Ctrl+F, F3 | Search this folder and everything below it |
 | Ctrl+Shift+N | New folder |
 | F5 | Read the folder again |
