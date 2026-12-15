@@ -39,6 +39,13 @@ const KNOB: f32 = 16.0;
 const FIELD_H: f32 = 36.0;
 const HINT_H: f32 = 22.0;
 
+/// A menu in parts that have names: how wide a column of it is, the room between two
+/// columns, an item, and the name over a part.
+const PART_W: f32 = 252.0;
+const PART_GAP: f32 = 13.0;
+const PART_ITEM_H: f32 = 30.0;
+const PART_NAME_H: f32 = 26.0;
+
 /// The choice of a view: how wide it is, the strip the views stand in side by side,
 /// the room under it, the words over the control that sizes what the view shows, and
 /// the control itself.
@@ -65,6 +72,19 @@ enum Body {
     Link,
     /// The views of a folder window side by side, with what belongs to the one chosen.
     View(Vec<MenuItem>),
+    /// Items in parts that have names, in one column or in several side by side.
+    Parts(Vec<MenuItem>),
+}
+
+/// How many columns a menu in parts has, and how tall the column at `column` stands.
+fn part_columns(items: &[MenuItem]) -> u8 {
+    items.iter().map(|item| item.column).max().map_or(1, |last| last + 1)
+}
+
+fn part_height(items: &[MenuItem], column: u8) -> f32 {
+    let room =
+        |item: &MenuItem| PART_ITEM_H + if item.separated { RULE_H } else { 0.0 } + if item.heading.is_some() { PART_NAME_H } else { 0.0 };
+    items.iter().filter(|item| item.column == column).map(room).sum()
 }
 
 struct MenuLayout {
@@ -114,6 +134,13 @@ fn layout(s: &AppState) -> Option<MenuLayout> {
             (Body::Colors, width, SPOT_H + 12.0 + HUE_ROW, f32::MAX, 10.0 + FIELD_H + HINT_H)
         }
         MenuKind::View => (Body::View(menu_items(s)), VIEW_W, VIEW_CONTENT, f32::MAX, 0.0),
+        MenuKind::Sort => {
+            let items = menu_items(s);
+            let columns = part_columns(&items);
+            let width = f32::from(columns) * PART_W + f32::from(columns - 1) * PART_GAP + 2.0 * PAD;
+            let tallest = (0..columns).map(|column| part_height(&items, column)).fold(0.0, f32::max);
+            (Body::Parts(items), width, tallest, f32::MAX, 0.0)
+        }
         _ => {
             let items = menu_items(s);
             if items.is_empty() {
@@ -198,6 +225,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
         Body::Colors => color_picker(&mut b, s, l.list),
         Body::Link => font_link(&mut b, s, l.list),
         Body::View(views) => view_choice(&mut b, s, views, l.list, s.menu.as_ref().and_then(|m| m.cursor)),
+        Body::Parts(items) => parts(&mut b, items, l.list, s.menu.as_ref().and_then(|m| m.cursor)),
     }
     // The bar lies over the right edge of the list, where rows keep clear of it.
     let lane = Rect { w: l.list.w - SCROLL_STRIP, ..l.list };
@@ -219,33 +247,60 @@ fn rows(b: &mut Builder, items: &[MenuItem], list: Rect, scroll: f32, cursor: Op
         }
         let rect = Rect::new(list.x, y, list.w, ITEM_H);
         y += ITEM_H;
-        if !rect.intersects(&list) {
-            continue;
+        if rect.intersects(&list) {
+            row(b, index, item, rect, Some(clip), cursor == Some(index));
         }
-        let target = Target::MenuItem(index);
-        let ink = if item.danger { pal.danger } else { pal.fg };
-        let fade = if item.enabled { 1.0 } else { 0.4 };
-        b.begin_group(&target, rect, Some(clip));
-        if item.enabled {
-            b.button(&target, rect, pal.control_radius, cursor == Some(index), Some(clip));
+    }
+}
+
+/// One item of a menu: its icon, its words, and a mark when it is the one chosen.
+fn row(b: &mut Builder, index: usize, item: &MenuItem, rect: Rect, clip: Option<usize>, under_keys: bool) {
+    let pal = b.pal;
+    let target = Target::MenuItem(index);
+    let ink = if item.danger { pal.danger } else { pal.fg };
+    let fade = if item.enabled { 1.0 } else { 0.4 };
+    b.begin_group(&target, rect, clip);
+    if item.enabled {
+        b.button(&target, rect, pal.control_radius, under_keys, clip);
+    }
+    let glyph = Rect::new(rect.x + 10.0, rect.y + ((rect.h - 18.0) / 2.0).round(), 18.0, 18.0);
+    b.part(&target, glyph, Paint::Icon { icon: item.icon, color: ink, stroke: 1.6 }).opacity = fade;
+    let label_w = rect.w - 48.0 - if item.checked { 26.0 } else { 0.0 };
+    b.part(
+        &target,
+        Rect::new(rect.x + 38.0, rect.y + ((rect.h - BODY.line()) / 2.0).round(), label_w, BODY.line()),
+        Paint::Text { text: item.label.clone(), style: BODY, color: ink, align: HAlign::Start, wrap: false },
+    )
+    .opacity = fade;
+    if item.checked {
+        let mark = Rect::new(rect.right() - 26.0, rect.y + ((rect.h - 16.0) / 2.0).round(), 16.0, 16.0);
+        b.part(&target, mark, Paint::Icon { icon: Icon::Check, color: ink, stroke: 2.0 });
+    }
+    b.end_group();
+}
+
+/// A menu in parts that have names. Each column is laid from the top down: a rule
+/// where a part is set off, the name of a part, then its items.
+fn parts(b: &mut Builder, items: &[MenuItem], list: Rect, cursor: Option<usize>) {
+    let pal = b.pal;
+    for column in 0..part_columns(items) {
+        let x = list.x + f32::from(column) * (PART_W + PART_GAP);
+        if column > 0 {
+            b.deco(Rect::new(x - (PART_GAP / 2.0).ceil(), list.y + 4.0, 1.0, list.h - 8.0), Paint::Fill { color: pal.line, radius: 0.0 });
         }
-        b.part(&target, Rect::new(rect.x + 10.0, rect.y + 9.0, 18.0, 18.0), Paint::Icon { icon: item.icon, color: ink, stroke: 1.6 })
-            .opacity = fade;
-        let label_w = rect.w - 48.0 - if item.checked { 26.0 } else { 0.0 };
-        b.part(
-            &target,
-            Rect::new(rect.x + 38.0, rect.y + ((ITEM_H - BODY.line()) / 2.0).round(), label_w, BODY.line()),
-            Paint::Text { text: item.label.clone(), style: BODY, color: ink, align: HAlign::Start, wrap: false },
-        )
-        .opacity = fade;
-        if item.checked {
-            b.part(
-                &target,
-                Rect::new(rect.right() - 26.0, rect.y + 10.0, 16.0, 16.0),
-                Paint::Icon { icon: Icon::Check, color: ink, stroke: 2.0 },
-            );
+        let mut y = list.y;
+        for (index, item) in items.iter().enumerate().filter(|(_, item)| item.column == column) {
+            if item.separated {
+                b.deco(Rect::new(x + 8.0, y + 6.0, PART_W - 16.0, 1.0), Paint::Fill { color: pal.line, radius: 0.0 });
+                y += RULE_H;
+            }
+            if let Some(name) = item.heading {
+                b.label(&Target::Menu, Rect::new(x + 10.0, y, PART_W - 20.0, PART_NAME_H), name, SMALL, pal.fg2, HAlign::Start);
+                y += PART_NAME_H;
+            }
+            row(b, index, item, Rect::new(x, y, PART_W, PART_ITEM_H), None, cursor == Some(index));
+            y += PART_ITEM_H;
         }
-        b.end_group();
     }
 }
 

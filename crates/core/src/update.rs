@@ -1626,13 +1626,13 @@ impl Cx<'_> {
                 folder.count = Some(total);
             }
         }
-        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        let order = self.s.behavior.order();
         // An answer for the column of a directory above the one the window is in.
         let above = self.s.open.as_ref().map_or(0, |open| open.panes.len());
         if let Some(level) = (0..above).find(|level| self.s.dir_at(*level).as_deref() == Some(dir)) {
             let listing = match result {
                 Ok(mut entries) => {
-                    sort_entries(&mut entries, sort.0, sort.1);
+                    sort_entries(&mut entries, order);
                     Listing::Ready(entries)
                 }
                 Err(failure) => Listing::Failed(failure),
@@ -1653,7 +1653,7 @@ impl Cx<'_> {
             open.total = total;
             match result {
                 Ok(mut entries) => {
-                    sort_entries(&mut entries, sort.0, sort.1);
+                    sort_entries(&mut entries, order);
                     // The keyboard stays on an entry that is still there, or goes to the
                     // one it was sent to.
                     let sent_to = open.pending_cursor.take().and_then(|name| entries.iter().position(|e| e.name == name));
@@ -2024,10 +2024,10 @@ impl Cx<'_> {
         if self.s.open_dir().as_deref() != Some(dir) {
             return;
         }
-        let sort = (self.s.behavior.sort, self.s.behavior.sort_desc);
+        let order = self.s.behavior.order();
         // An answer to words that have since been changed is not an answer.
         if let Some(search) = self.s.open.as_mut().and_then(|o| o.search.as_mut()).filter(|s| s.query.trim() == query) {
-            sort_entries(&mut entries, sort.0, sort.1);
+            sort_entries(&mut entries, order);
             search.found = Some(entries);
             // What was picked among other entries is not among these.
             self.with_open(|open| (open.selected, open.anchor, open.sizing.upto) = (Vec::new(), None, 0));
@@ -2037,11 +2037,18 @@ impl Cx<'_> {
 
     fn sort_by(&mut self, by: SortBy, descending: bool) {
         (self.s.behavior.sort, self.s.behavior.sort_desc) = (by, descending);
+        self.reorder();
+    }
+
+    /// The order of folder windows has been changed: what is on show is put in it, and
+    /// the change is kept.
+    fn reorder(&mut self) {
+        let order = self.s.behavior.order();
         // A folder too long to be shown whole is read again: its first entries in the new
         // order are not those it was cut down to in the old one.
         // So is any folder when the order needs what a listing does not carry.
         let cut_short = self.s.open.as_ref().is_some_and(|open| match &open.listing {
-            Listing::Ready(entries) => open.total > entries.len() || by.reads_files(),
+            Listing::Ready(entries) => open.total > entries.len() || order.reads_files(),
             Listing::Loading => true,
             Listing::Failed(_) => false,
         });
@@ -2050,10 +2057,10 @@ impl Cx<'_> {
         }
         self.with_open(|open| {
             if let Listing::Ready(entries) = &mut open.listing {
-                sort_entries(entries, by, descending);
+                sort_entries(entries, order);
             }
             if let Some(found) = open.search.as_mut().and_then(|s| s.found.as_mut()) {
-                sort_entries(found, by, descending);
+                sort_entries(found, order);
             }
             (open.scroll, open.cursor) = (0.0, None);
         });
@@ -2172,8 +2179,21 @@ impl Cx<'_> {
                     self.out.push(Effect::Open(folder.path.clone()));
                 }
             }
-            MenuAction::SortBy(by) => self.sort_by(by, self.s.behavior.sort_desc),
-            MenuAction::SortDescending(descending) => self.sort_by(self.s.behavior.sort, descending),
+            // What orders a folder is chosen in one place, a thing after another: the
+            // menu stays open until it is put away.
+            MenuAction::SortBy(by) => {
+                self.sort_by(by, self.s.behavior.sort_desc);
+                follow_with(self, MenuKind::Sort);
+            }
+            MenuAction::SortDescending(descending) => {
+                self.sort_by(self.s.behavior.sort, descending);
+                follow_with(self, MenuKind::Sort);
+            }
+            MenuAction::SortFolders(folders) => {
+                self.s.behavior.sort_folders = folders;
+                self.reorder();
+                follow_with(self, MenuKind::Sort);
+            }
             MenuAction::SetFont(choice) => {
                 // One of Windows' own was asked for: the one from Google Fonts steps aside.
                 self.s.look.font = choice.and_then(|index| self.s.fonts.get(index).cloned());

@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use loftbar_core::config::{Config, SortBy};
+use loftbar_core::config::{Config, Order};
 use loftbar_core::model::{DirId, Entry, TabId};
 use loftbar_core::release::{Manifest, Version};
 use loftbar_core::state::{Failure, Found, FsOutcome, FsRequest};
@@ -34,8 +34,7 @@ pub enum Job {
     /// Read a directory, in the order its window shows it in.
     List {
         dir: PathBuf,
-        by: SortBy,
-        descending: bool,
+        order: Order,
         /// Hidden entries are shown too.
         hidden: bool,
     },
@@ -402,7 +401,7 @@ impl Drop for Worker {
 
 fn run(job: Job, paths: &Paths) -> Option<Done> {
     match job {
-        Job::List { dir, by, descending, hidden } => Some(match files::list(&dir, files::LIST_LIMIT, by, descending, hidden) {
+        Job::List { dir, order, hidden } => Some(match files::list(&dir, files::LIST_LIMIT, order, hidden) {
             Ok((entries, total)) => Done::Listed { dir, result: Ok(entries), total },
             Err(error) => Done::Listed { dir, result: Err(files::explain(&error)), total: 0 },
         }),
@@ -533,7 +532,7 @@ mod tests {
     }
 
     fn list(dir: &Path) -> Job {
-        Job::List { dir: dir.to_owned(), by: SortBy::Name, descending: false, hidden: false }
+        Job::List { dir: dir.to_owned(), order: Order::default(), hidden: false }
     }
 
     fn new_panel_folder() -> FsRequest {

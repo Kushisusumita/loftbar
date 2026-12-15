@@ -7,7 +7,7 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use loftbar_core::config::{Config, SortBy};
+use loftbar_core::config::{Config, Order};
 use loftbar_core::model::{DirId, Entry, EntryKind, ICON_SOURCES, MAX_PICTURES, NO_SIZE, PICTURE_EXTS, is_picture_name, sort_entries};
 use loftbar_core::names::{ItemName, split_ext, unique_name};
 use loftbar_core::state::{Failure, Found, is_within};
@@ -247,14 +247,14 @@ pub fn picture_sizes(dir: &Path, wanted: Vec<(String, u32)>) -> Vec<(String, (u3
 }
 
 /// What a folder window shows: the first `limit` visible entries in the order asked
-/// for, folders first, and how many visible entries there are in all.
-pub fn list(dir: &Path, limit: usize, by: SortBy, descending: bool, hidden: bool) -> io::Result<(Vec<Entry>, usize)> {
+/// for, and how many visible entries there are in all.
+pub fn list(dir: &Path, limit: usize, order: Order, hidden: bool) -> io::Result<(Vec<Entry>, usize)> {
     let mut entries = scan(dir, hidden)?;
     name_kinds(&mut entries);
-    if by.reads_files() {
+    if order.reads_files() {
         entries.iter_mut().for_each(|entry| entry.pixels = picture_size(&dir.join(&entry.name), entry).unwrap_or_default());
     }
-    sort_entries(&mut entries, by, descending);
+    sort_entries(&mut entries, order);
     let total = entries.len();
     entries.truncate(limit);
     Ok((entries, total))
@@ -682,9 +682,10 @@ pub mod testing {
 mod tests {
     use super::testing::TempDir;
     use super::*;
+    use loftbar_core::config::SortBy;
 
     fn names(dir: &Path) -> Vec<String> {
-        list(dir, LIST_LIMIT, SortBy::Name, false, false).expect("listable").0.into_iter().map(|e| e.name).collect()
+        list(dir, LIST_LIMIT, Order::by(SortBy::Name, false), false).expect("listable").0.into_iter().map(|e| e.name).collect()
     }
 
     #[test]
@@ -693,7 +694,7 @@ mod tests {
         tmp.file("b.txt", "");
         tmp.file("A.txt", "");
         tmp.dir("zeta");
-        let (entries, total) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, false).expect("listable");
+        let (entries, total) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Name, false), false).expect("listable");
         assert_eq!(total, 3);
         assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["zeta", "A.txt", "b.txt"]);
         assert!(entries[0].is_dir() && !entries[1].is_dir());
@@ -707,7 +708,7 @@ mod tests {
             tmp.file(&format!("file {n}.txt"), "");
         }
         tmp.dir("zz last by name, first by kind");
-        let (entries, total) = list(tmp.path(), 3, SortBy::Name, false, false).expect("listable");
+        let (entries, total) = list(tmp.path(), 3, Order::by(SortBy::Name, false), false).expect("listable");
         assert_eq!(total, 8);
         let shown: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(shown, ["zz last by name, first by kind", "file 0.txt", "file 1.txt"], "the first of the whole folder, not of a part");
@@ -719,7 +720,7 @@ mod tests {
         tmp.file("small.txt", "1");
         tmp.file("large.txt", "four");
         tmp.dir("folder");
-        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Size, true, false).expect("listable");
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Size, true), false).expect("listable");
         assert!(entries.iter().all(|entry| !entry.type_name.is_empty()), "every entry is told its kind");
         let shown: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.size)).collect();
         assert_eq!(shown, [("folder", 0), ("large.txt", 4), ("small.txt", 1)]);
@@ -728,7 +729,7 @@ mod tests {
             assert!(entry.modified.abs_diff(now) < 3600 && entry.created.abs_diff(now) < 3600, "{entry:?} was made just now");
         }
         // The largest are kept when the folder is cut short, not the first by name.
-        let (cut, total) = list(tmp.path(), 2, SortBy::Size, true, false).expect("listable");
+        let (cut, total) = list(tmp.path(), 2, Order::by(SortBy::Size, true), false).expect("listable");
         assert_eq!((cut.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), total), (vec!["folder", "large.txt"], 3));
     }
 
@@ -979,7 +980,7 @@ mod tests {
     #[test]
     fn a_missing_folder_is_an_error_with_a_readable_reason() {
         let tmp = TempDir::new("missing");
-        let error = list(&tmp.path().join("nope"), LIST_LIMIT, SortBy::Name, false, false).expect_err("no such directory");
+        let error = list(&tmp.path().join("nope"), LIST_LIMIT, Order::by(SortBy::Name, false), false).expect_err("no such directory");
         assert_eq!(explain(&error), Failure::NotFound);
         assert_eq!(look(&tmp.path().join("nope"), false), Found::Gone, "not there, which is not the same as empty");
         assert_eq!(
@@ -1188,10 +1189,10 @@ mod tests {
         fs::write(tmp.path().join("small.png"), png_head(16, 16)).expect("written");
         fs::write(tmp.path().join("large.png"), png_head(800, 600)).expect("written");
         fs::write(tmp.path().join("notes.txt"), "words").expect("written");
-        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Dimensions, true, false).expect("listable");
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Dimensions, true), false).expect("listable");
         let seen: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.pixels)).collect();
         assert_eq!(seen, [("large.png", (800, 600)), ("small.png", (16, 16)), ("notes.txt", (0, 0))]);
-        let (plain, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, false).expect("listable");
+        let (plain, _) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Name, false), false).expect("listable");
         assert!(plain.iter().all(|e| e.pixels == (0, 0)), "no file is opened unless the order asks for it");
     }
 
@@ -1206,7 +1207,7 @@ mod tests {
         mark("hidden.txt", "+h");
         mark("system.txt", "+s");
         let named = |hidden: bool| -> Vec<String> {
-            let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, hidden).expect("listable");
+            let (entries, _) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Name, false), hidden).expect("listable");
             entries.into_iter().map(|entry| entry.name).collect()
         };
         assert_eq!(named(false), ["plain.txt"]);
@@ -1214,7 +1215,7 @@ mod tests {
         assert_eq!((look(tmp.path(), false), look(tmp.path(), true)), (Found::Holds(1), Found::Holds(2)));
         let found = |hidden: bool| search(tmp.path(), "txt", hidden, &|| false).expect("not stopped").len();
         assert_eq!((found(false), found(true)), (1, 2));
-        let (entries, _) = list(tmp.path(), LIST_LIMIT, SortBy::Name, false, true).expect("listable");
+        let (entries, _) = list(tmp.path(), LIST_LIMIT, Order::by(SortBy::Name, false), true).expect("listable");
         assert!(entries[0].is_hidden() && !entries[1].is_hidden(), "and the listing says which they are");
     }
 

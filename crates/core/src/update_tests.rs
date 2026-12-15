@@ -2,7 +2,7 @@
 //! and effects out.
 
 use super::*;
-use crate::config::{Config, Density, FolderConfig, ViewMode};
+use crate::config::{Config, Density, FolderConfig, FolderOrder, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind};
@@ -2247,26 +2247,24 @@ fn the_folder_window_can_be_sorted_and_remembers_how() {
     let names = |app: &App| app.open().shown().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
     assert_eq!(names(&app), ["Я", "а.txt", "б.txt", "в.txt"], "by name to begin with");
 
+    // The menu stays open: what a folder is ordered by is chosen a thing after another.
     app.click(Target::SortButton);
     app.pick("Размер");
     assert_eq!(names(&app), ["Я", "а.txt", "в.txt", "б.txt"]);
-    app.click(Target::SortButton);
     app.pick("По убыванию");
     assert_eq!(names(&app), ["Я", "б.txt", "в.txt", "а.txt"]);
     assert!(app.saved());
     assert_eq!((app.s.config().behavior.sort, app.s.config().behavior.sort_desc), (SortBy::Size, true));
-    app.click(Target::SortButton);
     app.pick("По возрастанию");
     assert_eq!(names(&app), ["Я", "а.txt", "в.txt", "б.txt"]);
-    app.click(Target::SortButton);
-    assert_eq!(menu_items(&app.s).len(), SortBy::ALL.len() + 2, "every order File Explorer offers, and the two directions");
+    let offered = menu_items(&app.s).len();
+    assert_eq!(offered, SortBy::ALL.len() + 2 + 3, "every order File Explorer offers, the two directions, and where folders stand");
     // The size of pictures is not in a listing: the folder is read again for it.
     let effects = app.pick("Размеры");
     assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "{effects:?}");
-    app.click(Target::SortButton);
     app.pick("Размер");
-    app.click(Target::SortButton);
     app.pick("По убыванию");
+    app.send(Msg::Dismiss);
 
     // The next folder opens in the same order.
     app.click(Target::Tab(GAMES));
@@ -2825,11 +2823,12 @@ fn a_menu_is_walked_with_the_arrows_and_enter_takes_the_item() {
     app.key(Key::Up);
     assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(1));
     app.key(Key::Enter);
-    assert_eq!((app.s.behavior.sort, app.s.menu.is_none()), (SortBy::Modified, true));
+    assert_eq!((app.s.behavior.sort, app.s.menu.is_some()), (SortBy::Modified, true), "the menu of orders stays open");
+    app.key(Key::Escape);
 
     app.click(Target::SortButton);
     app.key(Key::Up);
-    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(SortBy::ALL.len() + 1), "up from nowhere is the last item");
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(SortBy::ALL.len() + 4), "up from nowhere is the last item");
     app.key(Key::Down);
     assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(0), "and round again");
     app.key(Key::Escape);
@@ -4044,4 +4043,30 @@ fn the_arrows_walk_the_views_side_by_side_and_enter_takes_one() {
     app.key(Key::Enter);
     assert_eq!(app.s.behavior.view, ViewMode::Icons);
     assert!(app.s.menu.is_some());
+}
+
+// ── Where folders stand ─────────────────────────────────────────────────────────
+
+#[test]
+fn folders_stand_before_the_files_or_among_them_as_the_menu_of_orders_says() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![file("б.txt"), dir("Я"), file("а.txt"), dir("Архив")]);
+    let names = |app: &App| app.open().shown().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&app), ["Архив", "Я", "а.txt", "б.txt"], "first, to begin with");
+    app.click(Target::SortButton);
+    let scene = view::menu::build(&app.s, &MonoMeasure).expect("the menu of orders").scene;
+    assert!(scene.has_text("Сортировка") && scene.has_text("Папки"), "its parts are named");
+    app.pick("Вместе с файлами");
+    assert_eq!(names(&app), ["а.txt", "Архив", "б.txt", "Я"]);
+    assert!(app.saved() && app.s.menu.is_some());
+    app.pick("Перед файлами");
+    app.pick("По убыванию");
+    assert_eq!(names(&app), ["б.txt", "а.txt", "Я", "Архив"], "the whole order turned round, folders with it");
+    app.pick("Всегда первыми");
+    assert_eq!(names(&app), ["Я", "Архив", "б.txt", "а.txt"]);
+    assert_eq!(app.s.config().behavior.sort_folders, FolderOrder::First);
+    // A folder read afresh comes in the order chosen.
+    app.pick("Вместе с файлами");
+    app.list(vec![file("б.txt"), dir("Я"), file("а.txt")]);
+    assert_eq!(names(&app), ["Я", "б.txt", "а.txt"]);
 }
