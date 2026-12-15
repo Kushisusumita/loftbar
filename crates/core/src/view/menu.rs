@@ -5,7 +5,7 @@ use crate::config::{Density, MosaicColumns, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::icons::Icon;
 use crate::menu::{MenuItem, menu_items, menu_title};
-use crate::scene::{BODY, Builder, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure};
+use crate::scene::{BODY, Builder, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure};
 use crate::state::{Anchor, AppState, IconFor, MenuKind, Surface, same_path};
 use crate::target::{RangeKey, SegKey, SwitchKey, Target};
 use crate::view::{Frame, SCROLL_STRIP, Segments, flyout, scroll_bar, segmented, slider, toggle};
@@ -455,17 +455,7 @@ fn font_link(b: &mut Builder, s: &AppState, list: Rect) {
     let Some(MenuKind::FontLink { typing }) = s.menu.as_ref().map(|m| &m.kind) else { return };
     let pal = b.pal;
     let field = Rect::new(list.x + 6.0, list.y + 4.0, list.w - 12.0, 28.0);
-    b.set_edit(EditSlot {
-        rect: field,
-        text: typing.clone(),
-        style: BODY,
-        centered: false,
-        fg: pal.fg,
-        bg: pal.field(),
-        border: pal.accent_fill,
-        select: pal.accent_fill,
-        on_select: pal.on_accent,
-    });
+    b.typing_field(field, typing, BODY, false, pal.accent_fill);
     let hint = Rect::new(field.x + 2.0, list.y + FIELD_H + 2.0, field.w - 4.0, 2.0 * HINT_H - 4.0);
     b.part(
         &Target::Menu,
@@ -525,17 +515,7 @@ fn color_picker(b: &mut Builder, s: &AppState, list: Rect) {
         Some(typed) => {
             let line = Rect::new(text.x - 6.0, text.y + 4.0, text.w + 6.0, 28.0);
             let border = if parse_color(typed).is_some() { pal.accent_fill } else { pal.danger };
-            b.set_edit(EditSlot {
-                rect: line,
-                text: typed.to_owned(),
-                style: BODY,
-                centered: false,
-                fg: pal.fg,
-                bg: pal.field(),
-                border,
-                select: pal.accent_fill,
-                on_select: pal.on_accent,
-            });
+            b.typing_field(line, typed, BODY, false, border);
         }
         None => {
             b.button(&target, field, pal.control_radius, false, None);

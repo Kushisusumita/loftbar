@@ -186,6 +186,7 @@ pub const RU: Strings = Strings {
     show_extensions: "Показывать расширения имён файлов",
     search: "Поиск",
     searching: "Ищем…",
+    search_in: "Поиск в «{}»",
     pin_search: "Закрепить поиск на панели",
     found_none: "Ничего не найдено",
     view: "Вид",

@@ -1297,7 +1297,7 @@ impl Cx<'_> {
         // A search kept on the panel opens searched: the words stand in the field, and
         // what they find is on its way.
         if let Some(query) = kept {
-            self.with_open(|open| open.search = Some(Search { query: query.clone(), ..Search::default() }));
+            self.with_open(|open| open.search = Some(Search { query: query.clone(), pending: true, ..Search::default() }));
             self.out.push(Effect::PrepareSearch(dir.clone()));
             self.out.push(Effect::Search { dir, query });
         }
@@ -2225,11 +2225,17 @@ impl Cx<'_> {
             EditMsg::Changed(text) => {
                 let query: String = text.chars().filter(|c| !c.is_control()).take(MAX_QUERY_CHARS).collect();
                 if query != search.query {
-                    // What was found belonged to the old words.
+                    // What was found belonged to the old words. It stays on show until
+                    // the new ones are answered; with no words left there is nothing to
+                    // wait for, and nothing of it to show.
                     if let Some(found) = &search.found {
                         search.keep = found.len();
                     }
-                    (search.query, search.found) = (query, None);
+                    search.query = query;
+                    search.pending = !search.query.trim().is_empty();
+                    if !search.pending {
+                        (search.found, search.groups) = (None, Vec::new());
+                    }
                     self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
                     self.out.push(Effect::Timer(TimerId::Search, SEARCH_PAUSE_MS));
                 }
@@ -2268,7 +2274,7 @@ impl Cx<'_> {
         // An answer to words that have since been changed is not an answer.
         if let Some(search) = self.s.open.as_mut().and_then(|o| o.search.as_mut()).filter(|s| s.query.trim() == query) {
             sort_entries(&mut entries, order);
-            search.found = Some(entries);
+            (search.found, search.pending) = (Some(entries), false);
             // What was picked among other entries is not among these.
             self.with_open(|open| (open.selected, open.anchor, open.sizing.upto) = (Vec::new(), None, 0));
             self.shape_entries();

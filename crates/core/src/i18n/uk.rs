@@ -186,6 +186,7 @@ pub const UK: Strings = Strings {
     show_extensions: "Показувати розширення імен файлів",
     search: "Пошук",
     searching: "Шукаємо…",
+    search_in: "Пошук у «{}»",
     pin_search: "Закріпити пошук на панелі",
     found_none: "Нічого не знайдено",
     view: "Вигляд",

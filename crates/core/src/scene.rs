@@ -222,6 +222,11 @@ pub struct EditSlot {
     /// What is selected in the field: the ground under it, and its letters.
     pub select: Rgba,
     pub on_select: Rgba,
+    /// The field has no frame of its own: it stands inside something drawn for it,
+    /// of the colour of its ground.
+    pub bare: bool,
+    /// Words shown in the field while it holds none: what is typed there.
+    pub hint: String,
 }
 
 /// What takes in the files that are let go over a place.
@@ -343,6 +348,30 @@ impl<'a> Builder<'a> {
 
     pub fn set_edit(&mut self, edit: EditSlot) {
         self.scene.edit = Some(edit);
+    }
+
+    /// A place to type in. A shallow well is drawn for it in the glass of the window, lit
+    /// round its edge in `edge`, and the field itself is laid in it with no ground of
+    /// its own: the letters stand on whatever the window is made of, as every other
+    /// word in it does.
+    pub fn typing_field(&mut self, rect: Rect, text: &str, style: TextStyle, centered: bool, edge: Rgba) {
+        let pal = self.pal;
+        let radius = pal.control_radius.min(rect.h / 2.0);
+        self.deco(rect, Paint::Fill { color: pal.well, radius });
+        self.deco(rect, Paint::Stroke { color: edge, radius, width: 1.5 });
+        self.set_edit(EditSlot {
+            rect: rect.inset(1.0, 1.0),
+            text: text.to_owned(),
+            style,
+            centered,
+            fg: pal.fg,
+            bg: pal.tint,
+            border: edge,
+            select: pal.accent_fill,
+            on_select: pal.on_accent,
+            bare: true,
+            hint: String::new(),
+        });
     }
 
     /// Keys made from here on belong to this generation.

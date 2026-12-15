@@ -422,6 +422,8 @@ pub struct Strings {
     pub show_extensions: &'static str,
     pub search: &'static str,
     pub searching: &'static str,
+    /// What the search field says while it is empty: which folder is searched.
+    pub search_in: &'static str,
     /// Keeps a search on the panel as a folder that opens already searched.
     pub pin_search: &'static str,
     pub found_none: &'static str,

@@ -211,6 +211,9 @@ pub struct Search {
     pub keep: usize,
     /// The groups what was found stands in.
     pub groups: Vec<Group>,
+    /// The words have changed and what they find is not in yet. What was found for the
+    /// words before stays on show meanwhile, paler: nothing blinks while one types.
+    pub pending: bool,
 }
 
 impl OpenFolder {
@@ -228,6 +231,12 @@ impl OpenFolder {
                 _ => &mut [],
             },
         }
+    }
+
+    /// What is on show was found for other words than those in the field now, and the
+    /// answer to these is on its way.
+    pub fn awaits_an_answer(&self) -> bool {
+        self.searched() && self.search.as_ref().is_some_and(|search| search.pending && search.found.is_some())
     }
 
     /// The groups the entries on show stand in; none when they are not grouped.

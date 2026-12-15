@@ -186,6 +186,7 @@ pub const JA: Strings = Strings {
     show_extensions: "ファイル名拡張子を表示",
     search: "検索",
     searching: "検索中…",
+    search_in: "「{}」内を検索",
     pin_search: "この検索をパネルに固定",
     found_none: "見つかりませんでした",
     view: "表示",
