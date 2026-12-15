@@ -2059,6 +2059,8 @@ fn a_folder_window_shows_its_entries_as_icons_large_or_as_a_table_and_remembers_
 
     app.click(Target::ViewButton);
     app.pick("Таблица");
+    assert!(matches!(app.s.menu, Some(Menu { kind: MenuKind::View, .. })), "the choice stays open for what sizes the view");
+    app.send(Msg::Dismiss);
     let table = scene(&app);
     let line = table.hit_rect(&Target::Item("б.txt".into()));
     assert!(line.h < small.h && line.w > 500.0, "one entry to a line: {line:?}");
@@ -3834,7 +3836,7 @@ fn choosing_columns_for_a_folder_on_show_reads_the_directories_above_it() {
     app.list_dir("C:\\Работа", work_files());
     assert!(app.wall_scene().has_hit(&Target::PaneItem(0, "Архив".into())));
 
-    app.click(Target::ViewButton);
+    // The choice of a view is still open: another is picked from it at once.
     app.pick("Таблица");
     assert!(app.open().panes.is_empty() && app.levels().is_empty());
 }
@@ -3881,6 +3883,7 @@ fn the_list_is_chosen_like_any_view_and_the_wheel_and_the_keys_turn_it_sideways(
     app.open_with(WORK, (0..400).map(|n| file(&format!("f{n:03}.txt"))).collect());
     app.click(Target::ViewButton);
     app.pick("Список");
+    app.send(Msg::Dismiss);
     assert_eq!(app.s.behavior.view, ViewMode::List);
     assert!(app.saved());
     let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
@@ -3951,4 +3954,86 @@ fn in_lines_the_wheel_with_ctrl_sets_them_closer_or_further_apart() {
     // The list and the columns stand by the same setting.
     app.s.behavior.view = ViewMode::List;
     assert_eq!(line(&app), Density::Comfortable.line() + 4.0);
+}
+
+// ── The choice of a view ────────────────────────────────────────────────────────
+
+fn view_choice(app: &App) -> crate::scene::Scene {
+    view::menu::build(&app.s, &MonoMeasure).expect("the choice of a view").scene
+}
+
+#[test]
+fn the_choice_of_a_view_holds_what_sizes_the_view_on_show() {
+    let mut app = App::new();
+    app.open_with(WORK, (0..200).map(|n| file(&format!("f{n:03}.txt"))).collect());
+    app.click(Target::ViewButton);
+    let scene = view_choice(&app);
+    for view in ["Значки", "Список", "Таблица", "Колонки", "Мозаика"] {
+        assert!(scene.has_text(view), "{view} is offered");
+    }
+    assert!(scene.has_text("Размер значков") && scene.has_text("40 px") && scene.has_hit(&Target::Range(RangeKey::IconSize)));
+    // The slider is dragged, and the menu stays where it is.
+    app.send(Msg::Drag { target: Target::Range(RangeKey::IconSize), fraction: 0.5, spot: Point::new(0.5, 0.5) });
+    assert_eq!(app.s.behavior.icon_size.get(), 100);
+    assert!(view_choice(&app).has_text("100 px") && app.saved());
+    // A click on its line goes there too.
+    app.send(Msg::Pointer(Pointer {
+        kind: PointerKind::Click,
+        target: Target::Range(RangeKey::IconSize),
+        at: Point::new(300.0, 10.0),
+        rect: Rect::new(100.0, 0.0, 200.0, 20.0),
+        mods: Mods::default(),
+    }));
+    assert_eq!(app.s.behavior.icon_size.get(), 160);
+    assert!(app.s.menu.is_some(), "a click on a control of the menu does not put it away");
+
+    // In lines the same place holds how close they stand.
+    app.pick("Таблица");
+    let scene = view_choice(&app);
+    assert!(scene.has_text("Плотность") && scene.has_text("Компактно") && !scene.has_text("Размер значков"));
+    app.click(Target::Seg(SegKey::Density, 0));
+    assert_eq!(app.s.behavior.density, Density::Compact);
+    assert!(app.s.menu.is_some());
+
+    // In the wall it is the pictures: further along the slider there are fewer columns.
+    app.pick("Мозаика");
+    assert!(view_choice(&app).has_text("Размер картинок"));
+    app.send(Msg::Drag { target: Target::Range(RangeKey::PictureSize), fraction: 1.0, spot: Point::new(1.0, 0.5) });
+    assert_eq!(app.s.behavior.mosaic_columns.get(), 2);
+    app.send(Msg::Drag { target: Target::Range(RangeKey::PictureSize), fraction: 0.0, spot: Point::new(0.0, 0.5) });
+    assert_eq!(app.s.behavior.mosaic_columns.get(), 8);
+}
+
+#[test]
+fn hidden_entries_and_extensions_are_switched_from_the_choice_of_a_view() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::ViewButton);
+    let scene = view_choice(&app);
+    assert!(scene.has_text("Показывать скрытые элементы") && scene.has_text("Ctrl+H"));
+    let effects = app.click(Target::Switch(SwitchKey::Hidden));
+    assert!(app.s.behavior.show_hidden && app.s.menu.is_some());
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "the folder is read again with them in it");
+    app.click(Target::Switch(SwitchKey::Extensions));
+    assert!(!app.s.behavior.extensions && app.s.menu.is_some());
+    // The same switch of the settings window, with no such menu open, is a click like any other.
+    app.send(Msg::Dismiss);
+    app.click(Target::SortButton);
+    app.click(Target::Switch(SwitchKey::Extensions));
+    assert!(!app.s.behavior.extensions && app.s.menu.is_none(), "a click past another menu only puts it away");
+}
+
+#[test]
+fn the_arrows_walk_the_views_side_by_side_and_enter_takes_one() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.click(Target::ViewButton);
+    app.key(Key::Right);
+    app.key(Key::Right);
+    app.key(Key::Enter);
+    assert_eq!(app.s.behavior.view, ViewMode::List);
+    app.key(Key::Left);
+    app.key(Key::Enter);
+    assert_eq!(app.s.behavior.view, ViewMode::Icons);
+    assert!(app.s.menu.is_some());
 }

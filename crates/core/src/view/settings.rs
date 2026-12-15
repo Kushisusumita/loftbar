@@ -10,7 +10,7 @@ use crate::scene::{BODY, BODY_MEDIUM, Builder, Enter, HAlign, HoverKind, Paint, 
 use crate::state::{AppState, Surface, UpdateState};
 use crate::target::{ButtonKey, RangeKey, SegKey, SettingsTab, SwatchKey, SwitchKey, Target};
 use crate::update::MATERIALS;
-use crate::view::{Frame, SCREEN_MARGIN, Slot, panel, scroll_bar};
+use crate::view::{Frame, SCREEN_MARGIN, Segments, Slot, panel, scroll_bar, segmented, slider, toggle};
 
 const WIDTH: f32 = 440.0;
 const PAD_X: f32 = 16.0;
@@ -595,61 +595,17 @@ fn row(b: &mut Builder, index: usize, placed: &Placed, rect: Rect, clip: usize, 
     let live = r.enabled.then_some(clip);
     match &r.control {
         Control::None | Control::Heading => {}
-        Control::Switch { key, on } => toggle(b, Target::Switch(*key), at, *on, fade, live),
+        Control::Switch { key, on } => toggle(b, Target::Switch(*key), at, *on, fade, live.map(Some)),
         Control::Range { key, fraction, text } => {
             let track = Rect::new(at.x, at.y, TRACK_W, at.h);
             let target = Target::Range(*key);
-            let line = Rect::new(track.x, track.y + 10.0, track.w, 4.0);
-            let thumb_x = (track.x + (track.w - 14.0) * fraction).round();
-            b.part(&target, line, Paint::Fill { color: pal.well, radius: 2.0 }).opacity = fade;
-            b.part(&target, Rect::new(line.x, line.y, thumb_x + 7.0 - line.x, 4.0), Paint::Fill { color: pal.accent, radius: 2.0 })
-                .opacity = fade;
-            b.part(&target, Rect::new(thumb_x, track.y + 5.0, 14.0, 14.0), Paint::Fill { color: pal.accent_fill, radius: 7.0 }).opacity =
-                fade;
-            if let Some(clip) = live {
-                b.hit(target.clone(), track, Some(clip)).drag = true;
-            }
+            slider(b, *key, *fraction, track, fade, live.map(Some));
             let value = Rect::new(track.right() + 8.0, at.y + ((at.h - BODY.line()) / 2.0).round(), VALUE_W, BODY.line());
             b.part(&target, value, Paint::Text { text: text.clone(), style: BODY, color: pal.fg2, align: HAlign::End, wrap: false })
                 .opacity = fade;
         }
         Control::Seg { key, options, selected, closed } => {
-            b.part(&Target::Seg(*key, u8::MAX), at, Paint::Fill { color: pal.well, radius: 8.0 }).opacity = fade;
-            // Options share out whatever room the row has beyond what their words need.
-            let natural: Vec<f32> = options.iter().map(|option| b.width(option, BODY) + 22.0).collect();
-            let gaps = 2.0 * options.len().saturating_sub(1) as f32;
-            let spare = ((at.w - 4.0 - gaps - natural.iter().sum::<f32>()) / options.len().max(1) as f32).max(0.0);
-            let mut x = at.x + 2.0;
-            let rects: Vec<Rect> = natural
-                .iter()
-                .map(|w| {
-                    let rect = Rect::new(x.round(), at.y + 2.0, (w + spare).round(), 32.0);
-                    x += w + spare + 2.0;
-                    rect
-                })
-                .collect();
-            // One mark for whichever option is on: it glides from the last to this.
-            if let Some(on) = selected.and_then(|i| rects.get(i)) {
-                let mark = b.part(&Target::Seg(*key, u8::MAX), *on, Paint::Fill { color: pal.selected, radius: pal.control_radius });
-                (mark.opacity, mark.glide) = (fade, true);
-            }
-            for (i, (option, rect)) in options.iter().zip(&rects).enumerate() {
-                let target = Target::Seg(*key, i as u8);
-                let on = *selected == Some(i);
-                // An option that cannot be chosen is still named, but does not answer.
-                let shut = closed & (1 << i) != 0 && !on;
-                let fade = if shut { fade * 0.35 } else { fade };
-                if let Some(clip) = live.filter(|_| !shut) {
-                    b.button(&target, *rect, pal.control_radius, false, Some(clip));
-                }
-                let ink = if on { pal.selected_fg } else { pal.fg };
-                b.part(
-                    &target,
-                    Rect::new(rect.x, rect.y + ((rect.h - BODY.line()) / 2.0).round(), rect.w, BODY.line()),
-                    Paint::Text { text: (*option).to_owned(), style: BODY, color: ink, align: HAlign::Center, wrap: false },
-                )
-                .opacity = fade;
-            }
+            segmented(b, Segments { key: *key, options, selected: *selected, closed: *closed }, at, fade, live.map(Some));
         }
         Control::Swatches { key, colors, selected, own } => {
             // Past the colours on offer stands every colour there is: the way to one's own.
@@ -733,23 +689,10 @@ fn row(b: &mut Builder, index: usize, placed: &Placed, rect: Rect, clip: usize, 
             let choose = Target::FolderIcon(*id);
             b.button(&choose, spot, pal.control_radius, false, Some(clip));
             b.part(&choose, spot.inset(4.0, 4.0), glyph.clone()).hover = Some((choose.clone(), HoverKind::Lift));
-            toggle(b, Target::FolderPin(*id), at, *pinned, 1.0, Some(clip));
+            toggle(b, Target::FolderPin(*id), at, *pinned, 1.0, Some(Some(clip)));
         }
     }
     b.end_group();
-}
-
-fn toggle(b: &mut Builder, target: Target, at: Rect, on: bool, fade: f32, live: Option<usize>) {
-    let pal = b.pal;
-    let track = if on { pal.switch_on } else { pal.switch_off };
-    b.part(&target, at, Paint::Fill { color: track, radius: at.h / 2.0 }).opacity = fade;
-    let x = if on { at.right() - 19.0 } else { at.x + 3.0 };
-    let knob = b.part(&target, Rect::new(x, at.y + 3.0, 16.0, 16.0), Paint::Fill { color: Rgba::WHITE, radius: 8.0 });
-    knob.opacity = fade;
-    knob.glide = true;
-    if let Some(clip) = live {
-        b.hit(target, at.inset(-4.0, -8.0), Some(clip));
-    }
 }
 
 #[cfg(test)]
