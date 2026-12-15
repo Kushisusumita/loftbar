@@ -2,10 +2,10 @@
 //! and effects out.
 
 use super::*;
-use crate::config::{Config, Density, FolderConfig, FolderOrder, ViewMode};
+use crate::config::{Config, Density, FolderConfig, FolderOrder, GroupBy, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
-use crate::model::{DirId, EntryKind};
+use crate::model::{DirId, EntryKind, GroupKey};
 use crate::scene::testing::MonoMeasure;
 use crate::scene::{DropInto, HoverKind, Paint};
 use crate::theme::SystemLook;
@@ -87,6 +87,12 @@ impl App {
 
     fn open(&self) -> &OpenFolder {
         self.s.open.as_ref().expect("a folder is open")
+    }
+
+    /// Picks the menu item that does this.
+    fn pick_action(&mut self, action: MenuAction) -> Vec<Effect> {
+        let index = menu_items(&self.s).iter().position(|i| i.action == action).unwrap_or_else(|| panic!("no menu item for {action:?}"));
+        self.click(Target::MenuItem(index))
     }
 
     /// Picks the menu item with this label.
@@ -2258,7 +2264,9 @@ fn the_folder_window_can_be_sorted_and_remembers_how() {
     app.pick("По возрастанию");
     assert_eq!(names(&app), ["Я", "а.txt", "в.txt", "б.txt"]);
     let offered = menu_items(&app.s).len();
-    assert_eq!(offered, SortBy::ALL.len() + 2 + 3, "every order File Explorer offers, the two directions, and where folders stand");
+    let orders = menu_items(&app.s).iter().filter(|item| item.column == 0).count();
+    assert_eq!(orders, SortBy::ALL.len() + 2 + 3, "every order File Explorer offers, the two directions, and where folders stand");
+    assert_eq!(offered - orders, 2 + SortBy::ALL.len() + 1, "and beside them what entries are gathered by");
     // The size of pictures is not in a listing: the folder is read again for it.
     let effects = app.pick("Размеры");
     assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "{effects:?}");
@@ -2828,7 +2836,7 @@ fn a_menu_is_walked_with_the_arrows_and_enter_takes_the_item() {
 
     app.click(Target::SortButton);
     app.key(Key::Up);
-    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(SortBy::ALL.len() + 4), "up from nowhere is the last item");
+    assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(menu_items(&app.s).len() - 1), "up from nowhere is the last item");
     app.key(Key::Down);
     assert_eq!(app.s.menu.as_ref().and_then(|m| m.cursor), Some(0), "and round again");
     app.key(Key::Escape);
@@ -4069,4 +4077,116 @@ fn folders_stand_before_the_files_or_among_them_as_the_menu_of_orders_says() {
     app.pick("Вместе с файлами");
     app.list(vec![file("б.txt"), dir("Я"), file("а.txt")]);
     assert_eq!(names(&app), ["Я", "б.txt", "а.txt"]);
+}
+
+// ── Groups ──────────────────────────────────────────────────────────────────────
+
+fn kinds() -> Vec<Entry> {
+    let of = |name: &str, kind: &str| Entry { type_name: kind.into(), ..file(name) };
+    vec![of("б.txt", "Текст"), of("а.zip", "Архив"), dir("Я"), of("а.txt", "Текст"), of("в.zip", "Архив")]
+}
+
+fn flyout_scene(app: &App) -> crate::scene::Scene {
+    view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene
+}
+
+#[test]
+fn entries_are_gathered_into_groups_from_the_menu_of_orders_and_the_window_names_them() {
+    let mut app = App::new();
+    app.open_with(WORK, kinds());
+    assert!(app.open().groups.is_empty() && view::flyout::layout(&app.s, &MonoMeasure).expect("open").sections.is_empty());
+    app.click(Target::SortButton);
+    let menu = view::menu::build(&app.s, &MonoMeasure).expect("the menu of orders");
+    assert!(menu.scene.has_text("Группировка") && menu.scene.has_text("Как сортировка") && menu.scene.has_text("Папки отдельной группой"));
+    assert!(menu.rect.w > 400.0, "two columns side by side: {}", menu.rect.w);
+
+    app.pick_action(MenuAction::GroupBy(GroupBy::Type));
+    let names = |app: &App| app.open().shown().iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&app), ["Я", "а.zip", "в.zip", "а.txt", "б.txt"]);
+    let keys = |app: &App| app.open().groups.iter().map(|g| (g.key.clone(), g.count)).collect::<Vec<_>>();
+    let kind = |name: &str| GroupKey::Kind(name.into());
+    assert_eq!(keys(&app), [(GroupKey::Folders, 1), (kind("Архив"), 2), (kind("Текст"), 2)]);
+    assert!(app.saved() && app.s.menu.is_some());
+    assert_eq!(app.s.config().behavior.group, GroupBy::Type);
+    let scene = flyout_scene(&app);
+    assert!(scene.has_text("Папки") && scene.has_text("Архив") && scene.has_text("Текст"), "each group is named");
+    // The name of a group stands over its entries.
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    assert_eq!(l.sections.len(), 3);
+    assert!(l.name_of(&l.sections[1], 0.0).bottom() <= l.tile(1, 0.0).y && l.tile(1, 0.0).y < l.name_of(&l.sections[2], 0.0).y);
+
+    // A folder read afresh comes in groups; with nothing gathered there are none.
+    app.list(kinds());
+    assert_eq!(keys(&app).len(), 3);
+    app.pick_action(MenuAction::GroupBy(GroupBy::None));
+    assert!(app.open().groups.is_empty() && !flyout_scene(&app).has_text("Архив"));
+    assert_eq!(names(&app), ["Я", "а.txt", "а.zip", "б.txt", "в.zip"]);
+}
+
+#[test]
+fn folders_can_be_a_group_of_their_own_and_groups_can_follow_the_order() {
+    let mut app = App::new();
+    app.open_with(WORK, kinds());
+    app.click(Target::SortButton);
+    app.pick_action(MenuAction::GroupFolders);
+    let keys = |app: &App| app.open().groups.iter().map(|g| g.key.clone()).collect::<Vec<_>>();
+    assert_eq!(keys(&app), [GroupKey::Folders, GroupKey::Files]);
+    assert!(flyout_scene(&app).has_text("Файлы"));
+    // Gathered by whatever they are ordered by: by name now, by kind once ordered by kind.
+    app.pick_action(MenuAction::GroupBy(GroupBy::Sort));
+    assert_eq!(keys(&app), [GroupKey::Folders, GroupKey::Letter('А'), GroupKey::Letter('Б'), GroupKey::Letter('В')]);
+    app.pick_action(MenuAction::SortBy(SortBy::Type));
+    assert_eq!(keys(&app), [GroupKey::Folders, GroupKey::Kind("Архив".into()), GroupKey::Kind("Текст".into())]);
+    app.pick_action(MenuAction::GroupFolders);
+    assert!(!app.s.behavior.group_folders);
+}
+
+#[test]
+fn what_a_search_finds_is_gathered_too_and_the_columns_have_no_groups() {
+    let mut app = App::new();
+    app.s.behavior.group = GroupBy::Name;
+    app.open_with(WORK, kinds());
+    assert_eq!(app.open().groups.len(), 4);
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("а".into())));
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "а".into(), entries: vec![file("Архив\\банан.txt"), file("арбуз.txt")]
+    });
+    let found: Vec<_> = app.open().shown_groups().iter().map(|g| (g.key.clone(), g.first, g.count)).collect();
+    assert_eq!(found, [(GroupKey::Letter('А'), 0, 1), (GroupKey::Letter('Б'), 1, 1)]);
+    app.send(Msg::Dismiss);
+    assert_eq!(app.open().shown_groups().len(), 4, "the folder's own again once the search is put away");
+
+    // Columns are plain runs of names: the order loses its groups there, and has them back afterwards.
+    app.click(Target::ViewButton);
+    app.pick("Колонки");
+    assert!(app.open().groups.is_empty());
+    assert_eq!(app.open().shown().iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Я", "а.txt", "а.zip", "б.txt", "в.zip"]);
+    app.list(kinds());
+    assert!(app.open().groups.is_empty());
+    app.pick("Таблица");
+    assert_eq!(app.open().groups.len(), 4);
+}
+
+#[test]
+fn the_keyboard_walks_rows_from_one_group_into_the_next() {
+    let mut app = App::new();
+    app.s.behavior.group = GroupBy::Type;
+    let of = |name: String, kind: &str| Entry { type_name: kind.into(), ..file(&name) };
+    let many: Vec<Entry> =
+        (0..8).map(|n| of(format!("a{n}.zip"), "Архив")).chain((0..3).map(|n| of(format!("t{n}.txt"), "Текст"))).collect();
+    app.open_with(WORK, many);
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    assert!(l.columns >= 4, "{}", l.columns);
+    let step = |from: usize, key: Key| l.step(from, 11, key);
+    let last_row = (7 / l.columns) * l.columns;
+    // Down from the last row of the archives is the first row of the texts, in the same column or the last there is.
+    assert_eq!(step(last_row, Key::Down), 8);
+    assert_eq!(step(8, Key::Up), last_row);
+    assert_eq!(step(10, Key::Down), 10, "nothing below the last group");
+    assert_eq!(step(0, Key::Up), 0);
+    assert_eq!(step(0, Key::PageDown), 8, "a page down stops at the last row there is");
+    // The first entries of a group are brought into view together with its name.
+    assert_eq!(l.start_of(8), l.sections[1].top);
+    assert!(l.start_of(8) < l.tile(8, 0.0).y - l.grid.y);
 }

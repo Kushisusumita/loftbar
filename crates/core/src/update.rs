@@ -13,8 +13,8 @@ use crate::i18n::fill;
 use crate::icons::Icon;
 use crate::menu::{MenuAction, menu_items};
 use crate::model::{
-    DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, NO_SIZE, SHAPE_PLAIN, TabId, clean_title, folders_from_config, is_picture_name,
-    sort_entries, title_from_path,
+    DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, NO_SIZE, SHAPE_PLAIN, TabId, clean_title, folders_from_config, group_entries,
+    is_picture_name, sort_entries, title_from_path,
 };
 use crate::names::{ItemName, same_name, unique_name};
 use crate::scene::{ScrollInfo, TextMeasure};
@@ -1125,6 +1125,7 @@ impl Cx<'_> {
             sizing: Sizing::default(),
             panes: Vec::new(),
             over_pane: None,
+            groups: Vec::new(),
             generation: self.s.generation,
         });
         self.reveal_tab(id);
@@ -1428,6 +1429,7 @@ impl Cx<'_> {
                 sizing: Sizing::default(),
                 panes,
                 over_pane: None,
+                groups: Vec::new(),
                 generation,
             };
             open.total = open.listing.entries().len();
@@ -1676,8 +1678,35 @@ impl Cx<'_> {
             }
         });
         self.shape_entries();
+        self.regroup();
         let info = view::flyout::scroll_info(self.s, self.measure);
         self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+    }
+
+    /// Works out afresh the groups that what the folder window shows stands in. Called
+    /// whenever its entries or their order change.
+    fn regroup(&mut self) {
+        let order = self.s.behavior.order();
+        self.with_open(|open| {
+            open.groups = group_entries(open.listing.entries(), order);
+            if let Some(search) = &mut open.search {
+                search.groups = search.found.as_deref().map_or_else(Vec::new, |found| group_entries(found, order));
+            }
+        });
+    }
+
+    /// Puts what the folder window shows in the order of the settings as they are now.
+    fn resort(&mut self) {
+        let order = self.s.behavior.order();
+        self.with_open(|open| {
+            if let Listing::Ready(entries) = &mut open.listing {
+                sort_entries(entries, order);
+            }
+            if let Some(found) = open.search.as_mut().and_then(|s| s.found.as_mut()) {
+                sort_entries(found, order);
+            }
+        });
+        self.regroup();
     }
 
     /// In the wall of pictures every entry on show carries the shape of its tile: its
@@ -1802,6 +1831,7 @@ impl Cx<'_> {
             }
         });
         self.shape_entries();
+        self.regroup();
         self.hold_at_the_top(held);
     }
 
@@ -2032,6 +2062,7 @@ impl Cx<'_> {
             // What was picked among other entries is not among these.
             self.with_open(|open| (open.selected, open.anchor, open.sizing.upto) = (Vec::new(), None, 0));
             self.shape_entries();
+            self.regroup();
         }
     }
 
@@ -2055,15 +2086,8 @@ impl Cx<'_> {
         if let Some(dir) = self.s.open_dir().filter(|_| cut_short) {
             self.out.push(Effect::ListDir(dir));
         }
-        self.with_open(|open| {
-            if let Listing::Ready(entries) = &mut open.listing {
-                sort_entries(entries, order);
-            }
-            if let Some(found) = open.search.as_mut().and_then(|s| s.found.as_mut()) {
-                sort_entries(found, order);
-            }
-            (open.scroll, open.cursor) = (0.0, None);
-        });
+        self.resort();
+        self.with_open(|open| (open.scroll, open.cursor) = (0.0, None));
         self.save();
     }
 
@@ -2194,6 +2218,16 @@ impl Cx<'_> {
                 self.reorder();
                 follow_with(self, MenuKind::Sort);
             }
+            MenuAction::GroupBy(group) => {
+                self.s.behavior.group = group;
+                self.reorder();
+                follow_with(self, MenuKind::Sort);
+            }
+            MenuAction::GroupFolders => {
+                self.s.behavior.group_folders = !self.s.behavior.group_folders;
+                self.reorder();
+                follow_with(self, MenuKind::Sort);
+            }
             MenuAction::SetFont(choice) => {
                 // One of Windows' own was asked for: the one from Google Fonts steps aside.
                 self.s.look.font = choice.and_then(|index| self.s.fonts.get(index).cloned());
@@ -2212,6 +2246,9 @@ impl Cx<'_> {
                 self.with_open(|open| (open.scroll, open.cursor, open.sizing.upto) = (0.0, None, 0));
                 self.shape_entries();
                 if columns_before != (view == ViewMode::Columns) {
+                    // The columns have no groups: what is on show takes the order of
+                    // the view it is now shown in.
+                    self.resort();
                     self.set_panes();
                 }
                 self.save();

@@ -149,19 +149,20 @@ impl Lang {
         format!("{number} {}", units[unit])
     }
 
+    /// A month of a year, the way the language writes the two in figures.
+    pub fn month(self, year: i64, month: i64) -> String {
+        match self {
+            Lang::Ru | Lang::Uk | Lang::Kk | Lang::De => format!("{month:02}.{year}"),
+            Lang::Ja | Lang::Zh | Lang::Ko => format!("{year}/{month:02}"),
+            Lang::En => format!("{year}-{month:02}"),
+        }
+    }
+
     /// A day and a time of day, the way the language writes them. `seconds` are counted
     /// from 1970 on the clock of the place: local time, not universal.
     pub fn date(self, seconds: i64) -> String {
-        let (days, of_day) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
-        // Days to a date of the calendar in use, by eras of four hundred years.
-        let z = days + 719_468;
-        let (era, day_of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
-        let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-        let turned = (5 * day_of_year + 2) / 153;
-        let day = day_of_year - (153 * turned + 2) / 5 + 1;
-        let month = if turned < 10 { turned + 3 } else { turned - 9 };
-        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        let of_day = seconds.rem_euclid(86_400);
+        let (year, month, day) = day_of(seconds);
         let (hour, minute) = (of_day / 3_600, of_day % 3_600 / 60);
         match self {
             Lang::Ru | Lang::Uk | Lang::Kk | Lang::De => format!("{day:02}.{month:02}.{year} {hour:02}:{minute:02}"),
@@ -192,6 +193,20 @@ impl Lang {
         };
         fill(noun, &[&n.to_string()])
     }
+}
+
+/// The year, the month and the day of the month that `seconds` counted from 1970 fall on.
+pub fn day_of(seconds: i64) -> (i64, i64, i64) {
+    let days = seconds.div_euclid(86_400);
+    // Days to a date of the calendar in use, by eras of four hundred years.
+    let z = days + 719_468;
+    let (era, day_of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let turned = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * turned + 2) / 5 + 1;
+    let month = if turned < 10 { turned + 3 } else { turned - 9 };
+    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// Puts `args` into the `{}` places of `template`, in order. Places without an argument
@@ -425,6 +440,11 @@ pub struct Strings {
     pub folders_before: &'static str,
     pub folders_first: &'static str,
     pub folders_mixed: &'static str,
+    /// What the entries of a folder window are gathered into groups by.
+    pub group_by: &'static str,
+    pub group_none: &'static str,
+    pub group_same: &'static str,
+    pub group_folders: &'static str,
     /// Followed by the list of forbidden characters.
     pub bad_name: &'static str,
     pub move_question: &'static str,

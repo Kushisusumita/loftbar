@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::config::{FolderConfig, FolderOrder, Order, SortBy};
+use crate::i18n::day_of;
 use crate::icons::Icon;
 use crate::names::split_ext;
 
@@ -294,6 +295,118 @@ fn is_one_of(ext: &str, set: &[&str]) -> bool {
     set.iter().any(|known| known.eq_ignore_ascii_case(ext))
 }
 
+/// What entries of one group have in common. It says nothing in words: a window names
+/// its groups in the language in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupKey {
+    Folders,
+    /// What is not a folder, where folders are the only group set apart.
+    Files,
+    /// Names that begin with a figure, with this letter, or with neither.
+    Figures,
+    Letter(char),
+    Signs,
+    /// Changed or made in this month of this year; or at a time nobody wrote down.
+    Month(i64, u8),
+    Undated,
+    /// Of this kind, as Windows names it; or with these letters after the last dot.
+    Kind(String),
+    /// A step of size: [`SIZE_STEPS`] says where each begins.
+    Size(u8),
+    /// With these attributes, as letters.
+    Attributes(String),
+    /// A picture this wide and this high; zeros for what has no size to tell.
+    Pixels(u32, u32),
+}
+
+/// Where the steps of size that files are grouped by begin, in bytes, past the first,
+/// which is the empty file.
+pub const SIZE_STEPS: [u64; 5] = [1, 16 << 10, 1 << 20, 128 << 20, 1 << 30];
+
+impl GroupKey {
+    /// What the groups are put in order by: folders ahead of everything, then each kind
+    /// of group by what it is about.
+    fn rank(&self) -> (u8, u64, String) {
+        let plain = |rank: u8, number: u64| (rank, number, String::new());
+        match self {
+            GroupKey::Folders => plain(0, 0),
+            GroupKey::Files => plain(1, 0),
+            GroupKey::Figures => plain(2, 0),
+            GroupKey::Letter(letter) => plain(2, 1 + u64::from(u32::from(*letter))),
+            GroupKey::Signs => plain(2, u64::MAX),
+            GroupKey::Month(year, month) => plain(3, (year * 12 + i64::from(*month)).max(0) as u64),
+            GroupKey::Undated => plain(3, u64::MAX),
+            GroupKey::Kind(name) => (4, 0, name.to_lowercase()),
+            GroupKey::Size(step) => plain(5, u64::from(*step)),
+            GroupKey::Attributes(letters) => (6, 0, letters.clone()),
+            GroupKey::Pixels(0, _) | GroupKey::Pixels(_, 0) => plain(7, u64::MAX),
+            GroupKey::Pixels(width, height) => {
+                plain(7, u64::from(*width) * u64::from(*height) * 0x1_0000 + u64::from((*width).min(0xFFFF)))
+            }
+        }
+    }
+}
+
+/// A run of entries that stand together under one name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub key: GroupKey,
+    /// The place of its first entry among those on show, and how many it holds.
+    pub first: usize,
+    pub count: usize,
+}
+
+impl Entry {
+    /// The group the entry stands in under `order`; none when nothing is grouped.
+    pub fn group(&self, order: Order) -> Option<GroupKey> {
+        if !order.grouped() {
+            return None;
+        }
+        if self.is_dir() && order.folders_apart {
+            return Some(GroupKey::Folders);
+        }
+        let Some(by) = order.group else { return Some(GroupKey::Files) };
+        let month = |seconds: u64| match seconds {
+            0 => GroupKey::Undated,
+            seconds => {
+                let (year, month, _) = day_of(seconds as i64 + i64::from(self.zone));
+                GroupKey::Month(year, month as u8)
+            }
+        };
+        let extension = || split_ext(self.leaf()).1.trim_start_matches('.').to_uppercase();
+        Some(match by {
+            SortBy::Name => match self.leaf().chars().next() {
+                Some(first) if first.is_numeric() => GroupKey::Figures,
+                Some(first) if first.is_alphabetic() => GroupKey::Letter(first.to_uppercase().next().unwrap_or(first)),
+                _ => GroupKey::Signs,
+            },
+            SortBy::Modified => month(self.modified),
+            SortBy::Created => month(self.created),
+            SortBy::Attributes => GroupKey::Attributes(attribute_letters(self.attributes)),
+            SortBy::Type if !self.type_name.is_empty() => GroupKey::Kind(self.type_name.to_string()),
+            // A folder has no size, no extension and no width: folders stand together.
+            _ if self.is_dir() => GroupKey::Folders,
+            SortBy::Type | SortBy::Extension => GroupKey::Kind(extension()),
+            SortBy::Size => GroupKey::Size(SIZE_STEPS.iter().filter(|begins| self.size >= **begins).count() as u8),
+            SortBy::Dimensions if self.pixels == NO_SIZE => GroupKey::Pixels(0, 0),
+            SortBy::Dimensions => GroupKey::Pixels(self.pixels.0, self.pixels.1),
+        })
+    }
+}
+
+/// The groups `entries` stand in, in the order `order` put them in: one for every run
+/// of entries that belong together. None when nothing is grouped.
+pub fn group_entries(entries: &[Entry], order: Order) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    for (at, key) in entries.iter().enumerate().filter_map(|(at, entry)| Some((at, entry.group(order)?))) {
+        match groups.last_mut() {
+            Some(last) if last.key == key => last.count += 1,
+            _ => groups.push(Group { key, first: at, count: 1 }),
+        }
+    }
+    groups
+}
+
 /// Orders entries the way a folder window shows them: by what `order` names, equal ones
 /// by name, without regard to case. Folders stand where the order puts them: before
 /// the files, or among them. An order that runs down is the same order turned round;
@@ -333,6 +446,25 @@ pub fn sort_entries(entries: &mut [Entry], order: Order) {
         }
         (true, FolderOrder::Before | FolderOrder::Mixed) => entries.reverse(),
     }
+    if order.grouped() {
+        // The groups in their own order, each keeping inside it the order made above.
+        entries.sort_by_cached_key(|entry| entry.group(order).map(|key| key.rank()));
+        // Groups made by what the entries are ordered by run the way that order runs:
+        // the newest month first when the newest file is first. Folders set apart
+        // stay ahead.
+        if order.descending && order.group == Some(order.by) {
+            let ahead = entries.partition_point(|entry| entry.group(order) == Some(GroupKey::Folders));
+            let rest = &mut entries[ahead..];
+            rest.reverse();
+            let mut begins = 0;
+            for at in 1..=rest.len() {
+                if at == rest.len() || rest[at - 1].group(order) != rest[at].group(order) {
+                    rest[begins..at].reverse();
+                    begins = at;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -345,6 +477,10 @@ mod tests {
 
     fn file(name: &str) -> Entry {
         Entry { name: name.into(), kind: EntryKind::File, ..Entry::default() }
+    }
+
+    fn dir(name: &str) -> Entry {
+        Entry { name: name.into(), kind: EntryKind::Dir, ..Entry::default() }
     }
 
     #[test]
@@ -360,7 +496,7 @@ mod tests {
         };
         let names = |folders, descending| {
             let mut entries = listed();
-            sort_entries(&mut entries, Order { by: SortBy::Name, descending, folders });
+            sort_entries(&mut entries, Order { by: SortBy::Name, descending, folders, ..Order::default() });
             entries.into_iter().map(|e| e.name).collect::<Vec<_>>()
         };
         assert_eq!(names(FolderOrder::First, false), ["Архив", "Яма", "a.txt", "b.txt"]);
@@ -369,6 +505,94 @@ mod tests {
         assert_eq!(names(FolderOrder::Before, true), ["b.txt", "a.txt", "Яма", "Архив"], "the whole order turned round");
         assert_eq!(names(FolderOrder::Mixed, false), ["a.txt", "b.txt", "Архив", "Яма"], "each where its name puts it");
         assert_eq!(names(FolderOrder::Mixed, true), ["Яма", "Архив", "b.txt", "a.txt"]);
+    }
+
+    /// The names of `entries` once put in `order`, a bar wherever a group ends.
+    fn grouped(mut entries: Vec<Entry>, order: Order) -> String {
+        sort_entries(&mut entries, order);
+        let groups = group_entries(&entries, order);
+        assert_eq!(groups.iter().map(|group| group.count).sum::<usize>(), entries.len(), "every entry is in a group");
+        let run =
+            |group: &Group| entries[group.first..group.first + group.count].iter().map(|e| e.name.as_str()).collect::<Vec<_>>().join(" ");
+        groups.iter().map(run).collect::<Vec<_>>().join(" | ")
+    }
+
+    #[test]
+    fn entries_are_gathered_by_the_letter_their_names_begin_with() {
+        let listed =
+            || vec![file("банан"), file("Арбуз"), file("7z.exe"), file("абрикос"), file("_tmp"), file("apple"), dir("Архив"), file("42")];
+        let by_name = Order { group: Some(SortBy::Name), ..Order::default() };
+        assert_eq!(grouped(listed(), by_name), "42 7z.exe | apple | Архив абрикос Арбуз | банан | _tmp", "folders first inside a group");
+        let keys: Vec<GroupKey> = {
+            let mut entries = listed();
+            sort_entries(&mut entries, by_name);
+            group_entries(&entries, by_name).into_iter().map(|group| group.key).collect()
+        };
+        assert_eq!(keys, [GroupKey::Figures, GroupKey::Letter('A'), GroupKey::Letter('А'), GroupKey::Letter('Б'), GroupKey::Signs]);
+        // Down the alphabet, the groups run down it too.
+        let down = Order { descending: true, ..by_name };
+        assert_eq!(grouped(listed(), down), "_tmp | банан | Архив Арбуз абрикос | apple | 7z.exe 42");
+        // Folders set apart are a group of their own, ahead of the letters whichever way those run.
+        let apart = Order { folders_apart: true, ..down };
+        assert_eq!(grouped(listed(), apart), "Архив | _tmp | банан | Арбуз абрикос | apple | 7z.exe 42");
+        assert_eq!(
+            grouped(listed(), Order { folders_apart: true, ..Order::default() }),
+            "Архив | 42 7z.exe _tmp apple абрикос Арбуз банан"
+        );
+        assert_eq!(group_entries(&listed(), Order::default()), [], "no groups unless they are asked for");
+    }
+
+    #[test]
+    fn entries_are_gathered_by_month_by_kind_by_size_and_by_what_else_they_are_ordered_by() {
+        let at = |name: &str, modified, size| Entry { modified, size, zone: 3 * 3600, ..file(name) };
+        // 31 December 2025 22:30 universal time is the first of January where the clock is three hours ahead.
+        let listed = || {
+            vec![
+                at("new.txt", 1_767_220_200, 5),
+                at("old.log", 1_700_000_000, 20_000),
+                at("none.bin", 0, 0),
+                at("mid.txt", 1_767_300_000, 2 << 20),
+            ]
+        };
+        let by = |group, by, descending| Order { group: Some(group), by, descending, ..Order::default() };
+        assert_eq!(
+            grouped(listed(), by(SortBy::Modified, SortBy::Name, false)),
+            "old.log | mid.txt new.txt | none.bin",
+            "oldest month first, what has no date last"
+        );
+        let months: Vec<GroupKey> = group_entries(&[listed()[0].clone(), listed()[1].clone()], by(SortBy::Modified, SortBy::Name, false))
+            .into_iter()
+            .map(|group| group.key)
+            .collect();
+        assert_eq!(months, [GroupKey::Month(2026, 1), GroupKey::Month(2023, 11)], "by the clock of the place");
+        // Ordered by the same thing downwards, the newest month comes first; ordered by another, the months keep their order.
+        assert_eq!(grouped(listed(), by(SortBy::Modified, SortBy::Modified, true)), "none.bin | mid.txt new.txt | old.log");
+        assert_eq!(grouped(listed(), by(SortBy::Modified, SortBy::Size, true)), "old.log | mid.txt new.txt | none.bin");
+        assert_eq!(grouped(listed(), by(SortBy::Extension, SortBy::Name, false)), "none.bin | old.log | mid.txt new.txt");
+        assert_eq!(grouped(listed(), by(SortBy::Size, SortBy::Name, false)), "none.bin | new.txt | old.log | mid.txt");
+        let mut with_folder = listed();
+        with_folder.push(dir("Архив"));
+        assert_eq!(
+            grouped(with_folder, by(SortBy::Size, SortBy::Name, false)),
+            "Архив | none.bin | new.txt | old.log | mid.txt",
+            "a folder has no size"
+        );
+        let kinds = vec![
+            Entry { type_name: "Text Document".into(), ..file("b.txt") },
+            Entry { type_name: "Archive".into(), ..file("a.zip") },
+            Entry { type_name: "Text Document".into(), ..file("a.txt") },
+        ];
+        assert_eq!(grouped(kinds, by(SortBy::Type, SortBy::Name, false)), "a.zip | a.txt b.txt");
+        let sized = |name: &str, pixels| Entry { pixels, ..file(name) };
+        let pictures = vec![
+            sized("b.png", (64, 64)),
+            sized("a.png", (64, 64)),
+            sized("big.png", (640, 480)),
+            sized("odd.png", NO_SIZE),
+            file("t.txt"),
+        ];
+        assert_eq!(grouped(pictures, by(SortBy::Dimensions, SortBy::Name, false)), "a.png b.png | big.png | odd.png t.txt");
+        assert!(by(SortBy::Dimensions, SortBy::Name, false).reads_files(), "the sizes are read for the groups as they are for the order");
     }
 
     #[test]

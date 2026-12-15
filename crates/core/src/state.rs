@@ -7,7 +7,7 @@ use crate::config::{Behavior, Config, IconChoice, Look, Position, SCHEMA};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language, Strings, fill};
 use crate::icons::Icon;
-use crate::model::{DirId, Entry, Folder, TabId, folders_from_config, folders_to_config, is_picture_name};
+use crate::model::{DirId, Entry, Folder, Group, TabId, folders_from_config, folders_to_config, is_picture_name};
 use crate::target::{SettingsTab, Target};
 use crate::theme::{Palette, SystemLook, palette};
 
@@ -137,6 +137,9 @@ pub struct OpenFolder {
     pub selected: Vec<String>,
     /// Where a run of picked entries began: Shift picks from there to the entry clicked.
     pub(crate) anchor: Option<usize>,
+    /// The groups the entries of the directory stand in, when they are gathered into
+    /// groups: worked out whenever the entries or their order change.
+    pub groups: Vec<Group>,
     /// How far the reading of picture sizes has got, for the wall of pictures.
     pub(crate) sizing: Sizing,
     /// In the view in columns: the directories above the one the window is in, from
@@ -179,6 +182,8 @@ pub struct Search {
     /// How many entries were on show when the search last started: the window keeps
     /// room for that many until the answer is in.
     pub keep: usize,
+    /// The groups what was found stands in.
+    pub groups: Vec<Group>,
 }
 
 impl OpenFolder {
@@ -195,6 +200,14 @@ impl OpenFolder {
                 Listing::Ready(entries) => entries,
                 _ => &mut [],
             },
+        }
+    }
+
+    /// The groups the entries on show stand in; none when they are not grouped.
+    pub fn shown_groups(&self) -> &[Group] {
+        match &self.search {
+            Some(search) if !search.query.trim().is_empty() => &search.groups,
+            _ => &self.groups,
         }
     }
 

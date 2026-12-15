@@ -30,17 +30,40 @@ pub struct Wall {
     pub height: f32,
     /// The height of its tallest tile: how far above a line a tile that crosses it can begin.
     tallest: f32,
+    /// Where each group of the wall begins, from the top of the wall: the top of the
+    /// room kept for its name. Empty for a wall that is not in groups.
+    pub tops: Vec<f32>,
 }
 
 impl Wall {
     /// Lays one tile for each of `shapes`, in their order. A shape is how tall a tile
     /// stands, in thousandths of its width.
     pub fn lay(shapes: impl IntoIterator<Item = u16>, columns: usize, column_w: f32, gap: f32) -> Self {
+        Self::lay_in_groups(shapes, &[], 0.0, columns, column_w, gap)
+    }
+
+    /// The same, with the tiles in groups: the tile at each of `firsts`, which rise,
+    /// begins one. A group begins below everything before it, right across the wall,
+    /// under `name` of room for what it is called.
+    pub fn lay_in_groups(
+        shapes: impl IntoIterator<Item = u16>,
+        firsts: &[usize],
+        name: f32,
+        columns: usize,
+        column_w: f32,
+        gap: f32,
+    ) -> Self {
         let mut heights = vec![0.0f32; columns.clamp(1, usize::from(u16::MAX))];
         let shapes = shapes.into_iter();
         let mut placed = Vec::with_capacity(shapes.size_hint().0);
         let mut tallest = 0.0f32;
-        for shape in shapes {
+        let (mut tops, mut firsts) = (Vec::with_capacity(firsts.len()), firsts.iter().peekable());
+        for (index, shape) in shapes.enumerate() {
+            if firsts.next_if_eq(&&index).is_some() {
+                let level = heights.iter().copied().fold(0.0f32, f32::max);
+                tops.push(level);
+                heights.fill(level + name);
+            }
             // The lowest column takes it; of several as low, the first.
             let (column, top) = heights.iter().copied().enumerate().fold((0, f32::MAX), |low, at| if at.1 < low.1 { at } else { low });
             let height = (column_w * f32::from(shape) / 1000.0).round().max(1.0);
@@ -49,7 +72,7 @@ impl Wall {
             placed.push(Placed { column: column as u16, top, height });
         }
         let height = heights.iter().fold(0.0f32, |most, h| most.max(h - gap)).max(0.0);
-        Self { placed, height, tallest }
+        Self { placed, height, tallest, tops }
     }
 
     /// The tiles that may show between `top` and `bottom`: every tile that does is
@@ -103,6 +126,21 @@ mod tests {
     fn at(wall: &Wall, index: usize) -> (u16, f32, f32) {
         let tile = wall.placed[index];
         (tile.column, tile.top, tile.height)
+    }
+
+    #[test]
+    fn a_group_begins_below_everything_before_it_under_room_for_its_name() {
+        // Three tiles, then a group of two more, then a group of one, in three columns.
+        let wall = Wall::lay_in_groups([1000, 500, 2000, 1000, 1000, 500], &[0, 3, 5], 30.0, 3, 100.0, 4.0);
+        assert_eq!(wall.tops, [0.0, 234.0, 368.0], "each below the lowest tile before it, the gap kept");
+        assert_eq!([at(&wall, 0), at(&wall, 1), at(&wall, 2)], [(0, 30.0, 100.0), (1, 30.0, 50.0), (2, 30.0, 200.0)]);
+        assert_eq!([at(&wall, 3), at(&wall, 4)], [(0, 264.0, 100.0), (1, 264.0, 100.0)], "the columns begin level again");
+        assert_eq!(at(&wall, 5), (0, 398.0, 50.0));
+        assert_eq!(wall.height, 448.0);
+        // The tops still never go back: what is in view is found by halving.
+        assert!(wall.placed.windows(2).all(|pair| pair[0].top <= pair[1].top));
+        assert_eq!(wall.near(300.0, 380.0), 3..5);
+        assert!(Wall::lay([1000, 500], 3, 100.0, 4.0).tops.is_empty());
     }
 
     #[test]
