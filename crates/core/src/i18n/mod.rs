@@ -404,6 +404,8 @@ pub struct Strings {
     pub choose_icon: &'static str,
     pub show_in_explorer: &'static str,
     pub copy_path: &'static str,
+    /// A look at a file without opening it.
+    pub preview: &'static str,
     pub copy: &'static str,
     pub cut: &'static str,
     pub paste: &'static str,

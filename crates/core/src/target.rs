@@ -73,6 +73,11 @@ pub enum Target {
     /// The field a colour is typed into.
     ColorField,
 
+    // A look at a file
+    Preview,
+    /// Puts the look at a file away.
+    PreviewClose,
+
     // Toast
     Toast,
     /// Puts the toast away before its time.
@@ -115,6 +120,7 @@ impl Target {
                 | Target::Toast
                 | Target::Confirm
                 | Target::Settings
+                | Target::Preview
         )
     }
 }

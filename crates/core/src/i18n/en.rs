@@ -170,6 +170,7 @@ pub const EN: Strings = Strings {
     choose_icon: "Choose an icon",
     show_in_explorer: "Show in File Explorer",
     copy_path: "Copy path",
+    preview: "Quick look",
     copy: "Copy",
     cut: "Cut",
     paste: "Paste",

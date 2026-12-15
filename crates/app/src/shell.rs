@@ -33,6 +33,7 @@ const SETTINGS: WindowId = WindowId(3);
 const TOAST: WindowId = WindowId(4);
 const CONFIRM: WindowId = WindowId(5);
 const TIP: WindowId = WindowId(6);
+const PREVIEW: WindowId = WindowId(7);
 /// Edge sensors, one for each monitor the panel is not on, are numbered from here.
 const FIRST_SENSOR: u8 = 16;
 const MAX_SENSORS: usize = 15;
@@ -216,6 +217,8 @@ pub struct Shell {
     confirm: Surface,
     toast: Surface,
     tip: Surface,
+    /// A look at a file: it lies over the folder window and leaves it the keyboard.
+    preview: Surface,
     sensors: Vec<EdgeSensor>,
     sensor_plan: Option<SensorPlan>,
     /// The sensor the pointer is resting on, waiting out the dwell.
@@ -278,6 +281,7 @@ impl Shell {
             confirm: surface(CONFIRM, SurfaceKind::Menu)?,
             toast: surface(TOAST, SurfaceKind::Passive)?,
             tip: surface(TIP, SurfaceKind::Said)?,
+            preview: surface(PREVIEW, SurfaceKind::Passive)?,
             sensors: Vec::new(),
             sensor_plan: None,
             summoned_by: None,
@@ -440,6 +444,7 @@ impl Shell {
             TOAST => Some((&mut self.toast, Place::Menu)),
             CONFIRM => Some((&mut self.confirm, Place::Menu)),
             TIP => Some((&mut self.tip, Place::Menu)),
+            PREVIEW => Some((&mut self.preview, Place::Menu)),
             _ => None,
         }
     }
@@ -622,6 +627,7 @@ impl Shell {
                 self.worker.send(Job::List { dir, order, hidden });
             }
             Effect::ReadSizes { dir, wanted } => self.worker.send(Job::Sizes { dir, wanted }),
+            Effect::ReadText(path) => self.worker.send(Job::Peek(path)),
             Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query, hidden: self.state.behavior.show_hidden }),
             Effect::StopSearch => self.worker.send(Job::StopSearch),
             Effect::PrepareSearch(dir) => self.worker.send(Job::Index { dir, hidden: self.state.behavior.show_hidden }),
@@ -741,6 +747,7 @@ impl Shell {
             let msg = match done {
                 Done::Listed { dir, result, total } => Msg::Listed { dir, result, total },
                 Done::Sized { dir, sizes } => Msg::Sized { dir, sizes },
+                Done::Peeked { path, lines } => Msg::TextRead { path, lines },
                 Done::Counted { tab, found, id, again } => Msg::Counted { tab, found, id, again },
                 Done::Pictures(names) => Msg::Pictures(names),
                 Done::PictureKept(result) => Msg::PictureKept(result.map(Some)),
@@ -761,8 +768,9 @@ impl Shell {
                 Done::Icon { key, bitmap } => {
                     self.gfx.store_file_icon(key, bitmap);
                     // The stand-in on screen gives way to the icon at the next draw, wherever
-                    // it is shown: a folder window, the panel, the icon picker, settings.
-                    for surface in [&mut self.flyout, &mut self.panel, &mut self.menu, &mut self.settings] {
+                    // it is shown: a folder window, the panel, the icon picker, settings, a
+                    // look at a file.
+                    for surface in [&mut self.flyout, &mut self.panel, &mut self.menu, &mut self.settings, &mut self.preview] {
                         surface.invalidate();
                     }
                     continue;
@@ -824,8 +832,16 @@ impl Shell {
 
     /// Everything on screen is drawn again from nothing: the font under it changed.
     fn redraw_all(&mut self) {
-        let surfaces =
-            [&mut self.panel, &mut self.flyout, &mut self.settings, &mut self.menu, &mut self.confirm, &mut self.toast, &mut self.tip];
+        let surfaces = [
+            &mut self.panel,
+            &mut self.flyout,
+            &mut self.settings,
+            &mut self.preview,
+            &mut self.menu,
+            &mut self.confirm,
+            &mut self.toast,
+            &mut self.tip,
+        ];
         surfaces.into_iter().for_each(Surface::redraw);
     }
 
@@ -870,6 +886,7 @@ impl Shell {
             self.panel.present(Some(panel), monitor, motion, Some(slide)),
             self.flyout.present(flyout, monitor, motion, None),
             self.settings.present(view::settings::build(state, measure), monitor, motion, None),
+            self.preview.present(view::preview::build(state, measure), monitor, motion, None),
             self.menu.present(menu, monitor, motion, None),
             self.confirm.present(view::confirm::build(state, measure), monitor, motion, None),
             self.toast.present(view::toast::build(state, measure), monitor, motion, None),

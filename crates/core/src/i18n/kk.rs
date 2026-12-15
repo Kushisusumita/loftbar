@@ -170,6 +170,7 @@ pub const KK: Strings = Strings {
     choose_icon: "Белгішені таңдаңыз",
     show_in_explorer: "Шолғышта көрсету",
     copy_path: "Жолды көшіру",
+    preview: "Жылдам қарау",
     copy: "Көшіру",
     cut: "Қиып алу",
     paste: "Қою",

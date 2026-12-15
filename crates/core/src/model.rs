@@ -194,6 +194,9 @@ const VIDEO_EXTS: &[&str] = &[".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv"];
 const CODE_EXTS: &[&str] = &[
     ".html", ".css", ".js", ".ts", ".py", ".ps1", ".json", ".rs", ".toml", ".xml", ".yml", ".yaml", ".c", ".cpp", ".h", ".cs", ".go", ".sh",
 ];
+/// What is written in plain words besides code: the kinds whose beginning can be read
+/// in a look at the file.
+const TEXT_EXTS: &[&str] = &[".txt", ".md", ".log", ".ini", ".cfg", ".conf", ".csv", ".tsv", ".bat", ".cmd", ".srt", ".gitignore"];
 
 impl Entry {
     pub fn is_dir(&self) -> bool {
@@ -266,6 +269,12 @@ impl Entry {
     pub fn is_picture(&self) -> bool {
         let ext = split_ext(self.leaf()).1;
         !self.is_dir() && (is_one_of(ext, IMAGE_EXTS) || is_one_of(ext, VIDEO_EXTS))
+    }
+
+    /// A file of words: what it begins with can be read as text.
+    pub fn is_text(&self) -> bool {
+        let ext = split_ext(self.leaf()).1;
+        !self.is_dir() && (is_one_of(ext, TEXT_EXTS) || is_one_of(ext, CODE_EXTS))
     }
 
     /// `folder_icon` is the icon of the panel folder the entry lives in: things you

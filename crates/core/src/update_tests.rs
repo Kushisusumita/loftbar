@@ -8,6 +8,7 @@ use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind, GroupKey};
 use crate::scene::testing::MonoMeasure;
 use crate::scene::{DropInto, HoverKind, Paint};
+use crate::state::Shows;
 use crate::theme::SystemLook;
 
 /// Drives the reducer and remembers every effect it asked for.
@@ -2167,7 +2168,7 @@ fn what_a_search_found_can_be_opened_but_not_changed_from_there() {
     let entries = vec![file("Архив\\2024\\Отчёт.docx"), dir("Архив\\Отчёты")];
     app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries });
     app.context(Target::Item("Архив\\2024\\Отчёт.docx".into()));
-    assert_eq!(app.labels(), ["Открыть", "Копировать", "Показать в Проводнике", "Копировать путь", "Свойства"]);
+    assert_eq!(app.labels(), ["Открыть", "Быстрый просмотр", "Копировать", "Показать в Проводнике", "Копировать путь", "Свойства"]);
     assert_eq!(app.pick("Показать в Проводнике"), vec![Effect::Reveal("C:\\Работа\\Архив\\2024\\Отчёт.docx".into())]);
 
     // A folder that was found is entered where it lies, and the search is over.
@@ -4432,4 +4433,70 @@ fn the_keys_bring_back_the_folder_that_was_open_last_with_its_search_ready() {
     app.click(Target::Gear);
     app.send(Msg::Hotkey);
     assert!(app.s.settings.is_none() && app.s.open.is_some());
+}
+
+// ── A look at a file ────────────────────────────────────────────────────────────
+
+fn looked_at(app: &App) -> Option<(String, Shows)> {
+    app.s.preview.as_ref().map(|preview| (preview.name.clone(), preview.shows.clone()))
+}
+
+#[test]
+fn the_space_bar_looks_at_the_entry_the_keyboard_is_on_and_the_look_follows_the_arrows() {
+    let mut app = App::new();
+    app.s.behavior.view = ViewMode::Details;
+    app.open_with(WORK, vec![dir("Архив"), file("заметки.txt"), file("кот.png"), file("setup.exe")]);
+    assert_eq!(app.key(Key::Char(' ')), vec![], "the keyboard is on nothing yet");
+    assert_eq!(looked_at(&app), None);
+    app.key(Key::Down);
+    app.key(Key::Char(' '));
+    assert_eq!(looked_at(&app), Some(("Архив".into(), Shows::Card)));
+
+    // The arrows go on to the next entry, and the look goes with them.
+    app.key(Key::Down);
+    assert_eq!(looked_at(&app), Some(("setup.exe".into(), Shows::Card)));
+    let effects = app.key(Key::Down);
+    assert_eq!(looked_at(&app), Some(("заметки.txt".into(), Shows::Text(None))));
+    assert!(effects.contains(&Effect::ReadText("C:\\Работа\\заметки.txt".into())), "the beginning of a text is read");
+    app.send(Msg::TextRead { path: "C:\\Работа\\другой.txt".into(), lines: Some(vec!["чужое".into()]) });
+    assert_eq!(looked_at(&app), Some(("заметки.txt".into(), Shows::Text(None))), "an answer about another file is not this one's");
+    app.send(Msg::TextRead { path: "C:\\Работа\\заметки.txt".into(), lines: Some(vec!["первая".into()]) });
+    assert_eq!(looked_at(&app), Some(("заметки.txt".into(), Shows::Text(Some(vec!["первая".into()])))));
+
+    let effects = app.key(Key::Down);
+    assert_eq!(looked_at(&app), Some(("кот.png".into(), Shows::Picture)));
+    let asked =
+        effects.iter().any(|effect| matches!(effect, Effect::ReadSizes { wanted, .. } if wanted.len() == 1 && wanted[0].0 == "кот.png"));
+    assert!(asked, "the picture is fitted by its proportions, which are read: {effects:?}");
+
+    // Space again puts it away; so does Escape, before anything else; so does a click on it.
+    app.key(Key::Char(' '));
+    assert_eq!(looked_at(&app), None);
+    app.key(Key::Char(' '));
+    app.key(Key::Escape);
+    assert!(app.s.preview.is_none() && app.s.open.is_some(), "Escape puts away the look, and only the look");
+    app.key(Key::Char(' '));
+    app.click(Target::Preview);
+    assert!(app.s.preview.is_none() && app.s.open.is_some());
+}
+
+#[test]
+fn a_look_is_taken_from_an_entrys_menu_too_and_goes_away_with_its_folder() {
+    let mut app = App::new();
+    app.open_with(WORK, vec![dir("Архив"), file("данные.txt")]);
+    app.item_menu("данные.txt", "Быстрый просмотр");
+    assert_eq!(looked_at(&app), Some(("данные.txt".into(), Shows::Text(None))));
+    assert_eq!(app.cursor_name().as_deref(), Some("данные.txt"), "the keyboard is on what is looked at");
+    // What was called text and is not shows as any other file does.
+    app.send(Msg::TextRead { path: "C:\\Работа\\данные.txt".into(), lines: None });
+    assert_eq!(looked_at(&app), Some(("данные.txt".into(), Shows::Card)));
+    // Going into a folder, or closing the window, takes the look away.
+    app.click(Target::Item("Архив".into()));
+    assert_eq!(looked_at(&app), None);
+    app.list(vec![file("старое.txt")]);
+    app.key(Key::Down);
+    app.key(Key::Char(' '));
+    assert!(app.s.preview.is_some());
+    app.send(Msg::Deactivated);
+    assert!(app.s.preview.is_none() && app.s.open.is_none());
 }

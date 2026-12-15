@@ -170,6 +170,7 @@ pub const UK: Strings = Strings {
     choose_icon: "Виберіть значок",
     show_in_explorer: "Показати у Провіднику",
     copy_path: "Копіювати шлях",
+    preview: "Швидкий перегляд",
     copy: "Копіювати",
     cut: "Вирізати",
     paste: "Вставити",

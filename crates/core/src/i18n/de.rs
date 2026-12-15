@@ -170,6 +170,7 @@ pub const DE: Strings = Strings {
     choose_icon: "Symbol auswählen",
     show_in_explorer: "Im Explorer anzeigen",
     copy_path: "Pfad kopieren",
+    preview: "Schnellansicht",
     copy: "Kopieren",
     cut: "Ausschneiden",
     paste: "Einfügen",

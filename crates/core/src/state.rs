@@ -59,6 +59,8 @@ pub struct AppState {
     /// What was cut out of a folder window and waits on the clipboard to be pasted
     /// somewhere: shown paler until it is, or until the clipboard holds something else.
     pub cut: Vec<PathBuf>,
+    /// The file being looked at without being opened.
+    pub preview: Option<Preview>,
     /// What a tooltip is saying.
     pub tip: Option<Tip>,
     /// What a folder is dragged along is scrolling under it, step by step.
@@ -154,6 +156,26 @@ pub struct OpenFolder {
     /// one. `None` over the column of the directory the window is in.
     pub(crate) over_pane: Option<usize>,
     pub generation: u32,
+}
+
+/// A look at an entry of the folder window without opening it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    /// The entry, by its name among those on show, and where it lies on the disk.
+    pub name: String,
+    pub path: PathBuf,
+    pub shows: Shows,
+}
+
+/// What a look at a file shows of it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shows {
+    /// A picture of what is in it, as large as there is room for.
+    Picture,
+    /// What it begins with, line by line; nothing yet while that is being read.
+    Text(Option<Vec<String>>),
+    /// Nothing of what is in it: its icon, and what is known of it.
+    Card,
 }
 
 /// A directory above the one a folder window is in, shown as a column of its own.
@@ -583,6 +605,7 @@ impl AppState {
             forget_when_recycled: None,
             drag_scrolling: false,
             refresh_due: false,
+            preview: None,
             tip: None,
             tip_for: None,
             update: UpdateState::default(),
@@ -702,6 +725,21 @@ impl AppState {
             self.icon_choices.iter().find(|c| same_path(&c.path, &path)).map(|c| c.icon)
         };
         entry.is_dir().then(chosen).flatten().unwrap_or_else(|| entry.icon(folder_icon))
+    }
+
+    /// What is known of an entry beside its name, in a line: where a search found it,
+    /// its kind, its size, when it was last changed. Whatever is not known is left out.
+    pub fn known_of(&self, entry: &Entry) -> String {
+        let lang = self.lang();
+        let kind = if entry.type_name.is_empty() && !entry.is_dir() {
+            crate::names::split_ext(entry.leaf()).1.trim_start_matches('.').to_uppercase()
+        } else {
+            entry.type_name.to_string()
+        };
+        let size = if entry.is_dir() { String::new() } else { lang.size(entry.size) };
+        let changed = if entry.modified == 0 { String::new() } else { lang.date(entry.modified as i64 + i64::from(entry.zone)) };
+        let known = [entry.below().to_owned(), kind, size, changed];
+        known.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")
     }
 
     /// Where the picture kept under `name` lies.
@@ -956,6 +994,12 @@ pub enum Msg {
     },
     /// What the program itself was carrying out was let go somewhere, or brought back.
     DragEnded,
+    /// The beginning of the text file at `path` was read for a look at it: its first
+    /// lines, or nothing when it turned out not to be text.
+    TextRead {
+        path: PathBuf,
+        lines: Option<Vec<String>>,
+    },
     /// The keys that call the panel were pressed, in whatever program.
     Hotkey,
     /// Windows would not give the program the keys it asked for: another has them.
@@ -1060,6 +1104,8 @@ pub enum Effect {
     Open(PathBuf),
     /// Show a file or folder in File Explorer, selected in the folder it lies in.
     Reveal(PathBuf),
+    /// Read the beginning of this file as text, for a look at it.
+    ReadText(PathBuf),
     /// Put these words on the clipboard.
     CopyText(String),
     /// Put these files and folders on the clipboard, as File Explorer does: to be
