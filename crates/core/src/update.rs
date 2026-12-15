@@ -241,6 +241,13 @@ impl Cx<'_> {
                     self.out.push(Effect::CancelTimer(TimerId::Spring));
                 }
             }
+            // Whatever is on the clipboard now, it is not what was cut here.
+            Msg::ClipboardChanged => self.s.cut.clear(),
+            Msg::Pasted(true) => {
+                self.s.cut.clear();
+                self.disk_changed();
+            }
+            Msg::Pasted(false) => self.toast(self.s.t().toast_nothing_to_paste.to_owned(), None),
             Msg::DragEnded => {
                 self.s.carried.clear();
                 // What was let go may have landed in a folder the program shows.
@@ -491,6 +498,9 @@ impl Cx<'_> {
                 self.menu_is_for(&name);
                 MenuKind::Item(name)
             }
+            // The ground of a folder window that has been read, with nothing else
+            // going on in it: what can be done in the directory itself.
+            Target::Flyout if self.s.moving.is_none() && self.takes_in() => MenuKind::Window,
             _ => return,
         };
         self.open_menu(kind, Anchor::At(p.at));
@@ -801,6 +811,12 @@ impl Cx<'_> {
             // As in File Explorer: the path of the entry the keyboard is on, or with
             // none, of the directory itself.
             Key::Char('c') if only(true, true, false) => self.copy_path(here.as_deref()),
+            // As in File Explorer: what is picked goes on the clipboard, to be copied or
+            // moved where it is pasted; and what is there is pasted here. What a search
+            // found is copied from where it lies, and neither cut nor pasted over.
+            Key::Char('c') if only(true, false, false) => self.copy_items(self.picked_or_under_cursor(), false),
+            Key::Char('x') if only(true, false, false) && !found => self.copy_items(self.picked_or_under_cursor(), true),
+            Key::Char('v') if only(true, false, false) => self.paste(),
             Key::F5 if plain => {
                 self.refresh();
                 self.count_all();
@@ -885,11 +901,45 @@ impl Cx<'_> {
         self.out.push(Effect::Properties(dir.join(name)));
     }
 
+    /// Whether the directory the window is in can be changed from the window now: it
+    /// has been read, and it is the directory itself that shows, not what a search
+    /// found below it.
+    fn takes_in(&self) -> bool {
+        self.s.open.as_ref().is_some_and(|open| matches!(open.listing, Listing::Ready(_)) && !open.searched() && open.ask.is_none())
+    }
+
+    /// Puts entries of the directory the window is in on the clipboard, as files: to
+    /// be copied where they are pasted, or with `cut` to be moved there.
+    fn copy_items(&mut self, names: Vec<String>, cut: bool) {
+        let Some(dir) = self.s.open_dir().filter(|_| !names.is_empty()) else { return };
+        let paths: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        let (t, counted) = (self.s.t(), self.s.lang().objects(paths.len()));
+        self.s.cut = if cut { paths.clone() } else { Vec::new() };
+        self.out.push(Effect::CopyFiles { paths, cut });
+        self.toast(fill(if cut { t.toast_cut } else { t.toast_copied }, &[&counted]), None);
+    }
+
+    /// What a key means when nothing in particular was pointed at: everything picked,
+    /// or with nothing picked the entry the keyboard is on.
+    fn picked_or_under_cursor(&self) -> Vec<String> {
+        let picked = self.s.open.as_ref().map(|open| open.selected.clone()).unwrap_or_default();
+        if picked.is_empty() { self.under_cursor().into_iter().collect() } else { picked }
+    }
+
+    /// Pastes what the clipboard holds into the directory the window is in.
+    fn paste(&mut self) {
+        if let Some(dir) = self.s.open_dir().filter(|_| self.takes_in()) {
+            self.out.push(Effect::Paste(dir));
+        }
+    }
+
     /// Puts a path on the clipboard: of the entry called `name` in the directory the
     /// window is in, or of that directory itself.
     fn copy_path(&mut self, name: Option<&str>) {
         let Some(dir) = self.s.open_dir() else { return };
         let path = name.map_or(dir.clone(), |name| dir.join(name));
+        // The clipboard holds the path now, and no longer what was cut.
+        self.s.cut.clear();
         self.out.push(Effect::CopyText(path.to_string_lossy().into_owned()));
         self.toast(self.s.t().toast_path_copied.to_owned(), None);
     }
@@ -2251,6 +2301,16 @@ impl Cx<'_> {
             }
             MenuAction::Properties(name) => self.properties_of(&name),
             MenuAction::CopyPath(name) => self.copy_path(Some(&name)),
+            MenuAction::CopyItem(name) => self.copy_items(self.meant(&name), false),
+            MenuAction::CutItem(name) => self.copy_items(self.meant(&name), true),
+            MenuAction::Paste => self.paste(),
+            MenuAction::NewFolder => self.new_folder(),
+            MenuAction::CopyPathHere => self.copy_path(None),
+            MenuAction::ExploreHere => {
+                if let Some(dir) = self.s.open_dir() {
+                    self.out.push(Effect::Open(dir));
+                }
+            }
             MenuAction::ExploreTab(id) => {
                 if let Some(folder) = self.s.folder(id) {
                     self.out.push(Effect::Open(folder.path.clone()));

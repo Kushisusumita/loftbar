@@ -602,7 +602,7 @@ fn the_menu_of_picked_entries_moves_or_deletes_them_together() {
     app.click_with(item("Бюджет.xlsx"), true, false);
     app.click_with(item("Отчёт.docx"), true, false);
     app.context(item("Отчёт.docx"));
-    assert_eq!(app.labels(), ["Переместить…", "Удалить"], "what can be done with several at once");
+    assert_eq!(app.labels(), ["Копировать", "Вырезать", "Переместить…", "Удалить"], "what can be done with several at once");
     app.pick("Переместить…");
     let moving = app.s.moving.clone().expect("picked up");
     assert_eq!(moving.names, ["Бюджет.xlsx", "Отчёт.docx"], "in the order they stand in the window");
@@ -2167,7 +2167,7 @@ fn what_a_search_found_can_be_opened_but_not_changed_from_there() {
     let entries = vec![file("Архив\\2024\\Отчёт.docx"), dir("Архив\\Отчёты")];
     app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries });
     app.context(Target::Item("Архив\\2024\\Отчёт.docx".into()));
-    assert_eq!(app.labels(), ["Открыть", "Показать в Проводнике", "Копировать путь", "Свойства"]);
+    assert_eq!(app.labels(), ["Открыть", "Копировать", "Показать в Проводнике", "Копировать путь", "Свойства"]);
     assert_eq!(app.pick("Показать в Проводнике"), vec![Effect::Reveal("C:\\Работа\\Архив\\2024\\Отчёт.docx".into())]);
 
     // A folder that was found is entered where it lies, and the search is over.
@@ -4294,4 +4294,89 @@ fn what_a_search_found_says_where_it_lies_in_its_tooltip() {
     });
     let by = rest_on(&mut app, Target::Item("Архив\\2023\\Отчёт.docx".into()));
     assert_eq!(app.s.tip, Some(Tip::Note { first: "Отчёт.docx".into(), second: "Архив\\2023 · DOCX · 0 Б".into(), by }));
+}
+
+// ── The clipboard ───────────────────────────────────────────────────────────────
+
+#[test]
+fn entries_go_on_the_clipboard_to_be_copied_or_moved_where_they_are_pasted() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert_eq!(app.key_with(Key::Char('c'), CTRL), vec![], "nothing is picked and the keyboard is nowhere");
+    app.key(Key::Down);
+    let effects = app.key_with(Key::Char('c'), CTRL);
+    assert!(effects.contains(&Effect::CopyFiles { paths: vec!["C:\\Работа\\Архив".into()], cut: false }), "{effects:?}");
+    assert_eq!(app.toast_text(), format!("Скопировано: {}", Lang::Ru.objects(1)));
+    assert!(app.s.cut.is_empty());
+
+    // What is picked goes together. Cut, it waits paler until it is pasted somewhere.
+    app.click_with(Target::Item("Бюджет.xlsx".into()), true, false);
+    app.click_with(Target::Item("Отчёт.docx".into()), true, false);
+    let both: Vec<PathBuf> = vec!["C:\\Работа\\Бюджет.xlsx".into(), "C:\\Работа\\Отчёт.docx".into()];
+    let effects = app.key_with(Key::Char('x'), CTRL);
+    assert!(effects.contains(&Effect::CopyFiles { paths: both.clone(), cut: true }), "{effects:?}");
+    assert_eq!((app.s.cut.clone(), app.toast_text().to_owned()), (both, format!("Вырезано: {}", Lang::Ru.objects(2))));
+    let pale = |app: &App, name: &str| {
+        let target = Target::Item(name.into());
+        flyout_scene(app).nodes.iter().filter(|n| n.key.target == target && matches!(n.paint, Paint::Text { .. })).all(|n| n.opacity < 1.0)
+    };
+    assert!(pale(&app, "Бюджет.xlsx") && pale(&app, "Отчёт.docx") && !pale(&app, "Архив"));
+
+    // Pasted into another folder: the clipboard is asked, and the folder is read again when it is done.
+    app.click(Target::Tab(GAMES));
+    assert_eq!(app.key_with(Key::Char('v'), CTRL), vec![], "not into a folder that is still being read");
+    app.list(Vec::new());
+    assert_eq!(app.key_with(Key::Char('v'), CTRL), vec![Effect::Paste("C:\\Игры".into())]);
+    app.send(Msg::Pasted(true));
+    assert!(app.s.cut.is_empty() && app.s.refresh_due, "what was cut is cut no longer, and the disk is looked at");
+    app.send(Msg::Pasted(false));
+    assert_eq!(app.toast_text(), "В буфере обмена нет файлов");
+}
+
+#[test]
+fn what_was_cut_is_forgotten_when_the_clipboard_holds_something_else() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.item_menu("Бюджет.xlsx", "Вырезать");
+    assert_eq!(app.s.cut, vec![PathBuf::from("C:\\Работа\\Бюджет.xlsx")]);
+    app.send(Msg::ClipboardChanged);
+    assert!(app.s.cut.is_empty(), "another program copied something");
+    app.item_menu("Бюджет.xlsx", "Вырезать");
+    app.item_menu("Отчёт.docx", "Копировать");
+    assert!(app.s.cut.is_empty(), "a copy takes the place of what was cut");
+    app.item_menu("Бюджет.xlsx", "Вырезать");
+    app.click(Target::CopyPath);
+    assert!(app.s.cut.is_empty(), "so does a path");
+}
+
+#[test]
+fn the_ground_of_a_folder_window_has_a_menu_of_its_own() {
+    let mut app = App::new();
+    app.click(Target::Tab(WORK));
+    app.context(Target::Flyout);
+    assert!(app.s.menu.is_none(), "not while the folder is still being read");
+    app.list(work_files());
+    app.context(Target::Flyout);
+    assert_eq!(app.labels(), ["Вставить", "Новая папка", "Копировать путь", "Открыть в Проводнике"]);
+    assert_eq!(app.pick("Вставить"), vec![Effect::Paste("C:\\Работа".into())]);
+    app.context(Target::Flyout);
+    assert_eq!(app.pick("Открыть в Проводнике"), vec![Effect::Open("C:\\Работа".into())]);
+    app.context(Target::Flyout);
+    assert!(app.pick("Копировать путь").contains(&Effect::CopyText("C:\\Работа".into())));
+    // What a search found is not a place to paste into, and is copied but not cut.
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "отч".into(), entries: vec![file("Архив\\Отчёт 2023.docx")]
+    });
+    app.context(Target::Flyout);
+    assert!(app.s.menu.is_none());
+    assert_eq!(app.key_with(Key::Char('v'), CTRL), vec![]);
+    app.context(Target::Item("Архив\\Отчёт 2023.docx".into()));
+    assert!(app.labels().contains(&"Копировать".to_owned()) && !app.labels().contains(&"Вырезать".to_owned()));
+    app.send(Msg::Dismiss);
+    app.key(Key::Down);
+    assert_eq!(app.key_with(Key::Char('x'), CTRL), vec![]);
+    let copied = app.key_with(Key::Char('c'), CTRL);
+    assert!(copied.contains(&Effect::CopyFiles { paths: vec!["C:\\Работа\\Архив\\Отчёт 2023.docx".into()], cut: false }));
 }

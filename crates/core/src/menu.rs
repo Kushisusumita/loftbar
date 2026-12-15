@@ -35,6 +35,18 @@ pub enum MenuAction {
     Properties(String),
     /// Put the whole path of the item on the clipboard.
     CopyPath(String),
+    /// Put the item on the clipboard, or everything picked with it: to be copied where
+    /// it is pasted, or moved there.
+    CopyItem(String),
+    CutItem(String),
+    /// Paste what the clipboard holds into the directory the window is in.
+    Paste,
+    /// Make a folder in the directory the window is in.
+    NewFolder,
+    /// Put the path of the directory the window is in on the clipboard.
+    CopyPathHere,
+    /// Open the directory the window is in, in File Explorer.
+    ExploreHere,
     /// Open the panel folder itself in File Explorer.
     ExploreTab(TabId),
     SetLanguage(Language),
@@ -135,7 +147,13 @@ pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
         MenuKind::Colors { what: ColorFor::Accent, .. } => Some(t.accent),
         // The parts of what orders a folder are named one by one, inside the menu.
         MenuKind::Sort => None,
-        MenuKind::Tab(_) | MenuKind::Folder(_) | MenuKind::Panel | MenuKind::Crumbs | MenuKind::Item(_) | MenuKind::SettingsActions => None,
+        MenuKind::Tab(_)
+        | MenuKind::Folder(_)
+        | MenuKind::Panel
+        | MenuKind::Crumbs
+        | MenuKind::Item(_)
+        | MenuKind::Window
+        | MenuKind::SettingsActions => None,
     }
 }
 
@@ -177,6 +195,7 @@ pub fn menu_items(s: &AppState) -> Vec<MenuItem> {
         MenuKind::AddFolder => add_menu(s),
         MenuKind::Crumbs => crumbs_menu(s),
         MenuKind::Item(name) => item_menu(s, name),
+        MenuKind::Window => window_menu(s),
         MenuKind::Languages => languages_menu(s),
         MenuKind::Sort => sort_menu(s),
         MenuKind::View => view_menu(s),
@@ -266,14 +285,18 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
         // What a search found can be opened and shown where it lies; to change it, go there.
         return vec![
             item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
+            item(t.copy, Icon::Files, MenuAction::CopyItem(owned())),
             item(t.show_in_explorer, Icon::FolderOpen, MenuAction::RevealItem(owned())),
             item(t.copy_path, Icon::Copy, MenuAction::CopyPath(owned())),
             item(t.properties, Icon::Info, MenuAction::Properties(owned())),
         ];
     }
-    // Several entries picked together are moved or deleted together; the rest is for one.
+    // Several entries picked together are copied, moved or deleted together; the rest
+    // is for one.
     if open.selected.len() > 1 && open.selected.iter().any(|picked| picked == name) {
         return vec![
+            item(t.copy, Icon::Files, MenuAction::CopyItem(owned())),
+            item(t.cut, Icon::Scissors, MenuAction::CutItem(owned())),
             item(t.move_item, Icon::Move, MenuAction::MoveItem(owned())),
             item(t.delete, Icon::Bin, MenuAction::DeleteItem(owned())).separated().danger(),
         ];
@@ -281,6 +304,8 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
     let mut items = vec![
         item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
         item(t.rename, Icon::Pen, MenuAction::RenameItem(owned())),
+        item(t.copy, Icon::Files, MenuAction::CopyItem(owned())),
+        item(t.cut, Icon::Scissors, MenuAction::CutItem(owned())),
         item(t.move_item, Icon::Move, MenuAction::MoveItem(owned())),
     ];
     // Files wear the icon of their kind; only a folder can be given one.
@@ -292,6 +317,17 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
     items.push(item(t.properties, Icon::Info, MenuAction::Properties(owned())));
     items.push(item(t.delete, Icon::Bin, MenuAction::DeleteItem(owned())).danger().separated());
     items
+}
+
+/// What can be done in the directory a folder window is in, with no entry of it meant.
+fn window_menu(s: &AppState) -> Vec<MenuItem> {
+    let t = s.t();
+    vec![
+        item(t.paste, Icon::Clipboard, MenuAction::Paste),
+        item(t.new_folder, Icon::NewDir, MenuAction::NewFolder),
+        item(t.copy_path, Icon::Copy, MenuAction::CopyPathHere).separated(),
+        item(t.open_in_explorer, Icon::FolderOpen, MenuAction::ExploreHere),
+    ]
 }
 
 /// What is done to the settings as a whole, and to the program: kept out of the tabs,

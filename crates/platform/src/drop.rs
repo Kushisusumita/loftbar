@@ -79,7 +79,7 @@ fn files_format() -> FORMATETC {
     FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
 }
 
-fn carries_files(data: &IDataObject) -> bool {
+pub(crate) fn carries_files(data: &IDataObject) -> bool {
     // SAFETY: the format description is a local that outlives the call.
     let answer = unsafe { data.QueryGetData(&files_format()) };
     // Yes is said one way only. Some sources say no with a code that is not an error.
