@@ -229,7 +229,13 @@ The three values are the app's identity in Partner Center (**Product management 
 identity**). Without them the package gets a stand-in identity: it builds and installs for a test,
 and the Store refuses it. The release workflow builds `loftbar.msix` with the real identity when the
 repository variables `MSIX_IDENTITY_NAME`, `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME` are set,
-and attaches it to the release, ready to upload.
+and attaches it to the release. It then sends that package to Microsoft Store as a new submission
+(`.github/workflows/store.yml`), once Partner Center has let the repository in: a Microsoft Entra
+application with the Manager role (**Account settings → User management → Microsoft Entra
+applications**), whose details are kept as the repository secrets `PARTNER_CENTER_TENANT_ID`,
+`PARTNER_CENTER_SELLER_ID`, `PARTNER_CENTER_CLIENT_ID` and `PARTNER_CENTER_CLIENT_SECRET`. Without
+them a release still has its package, to upload by hand. **Actions → Microsoft Store → Run workflow**
+sends the package of any release.
 
 ## Code signing policy
 
