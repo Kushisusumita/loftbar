@@ -84,6 +84,23 @@ pub(crate) fn scroll_bar(b: &mut Builder, surface: Surface, viewport: Rect, scro
     b.hit(target, track, None).drag = true;
 }
 
+/// The scroll bar of what scrolls sideways: the same thumb and track, laid in a strip
+/// along the bottom of `viewport`.
+pub(crate) fn scroll_bar_under(b: &mut Builder, surface: Surface, viewport: Rect, scroll: f32, info: ScrollInfo) {
+    if info.max <= 0.0 {
+        return;
+    }
+    let target = Target::ScrollBar(surface);
+    let track = Rect::new(viewport.x, viewport.bottom() + 2.0, viewport.w, SCROLL_STRIP);
+    let thumb = thumb_len(info);
+    let at = track.x + (track.w - thumb) * (scroll / info.max).clamp(0.0, 1.0);
+    let (ink, strong) = (b.pal.active, b.pal.fg2);
+    b.part(&target, Rect::new(at, track.y + 4.0, thumb, 4.0), Paint::Fill { color: ink, radius: 2.0 });
+    b.part(&target, Rect::new(at, track.y + 3.0, thumb, 6.0), Paint::Fill { color: strong, radius: 3.0 }).hover =
+        Some((target.clone(), HoverKind::Highlight));
+    b.hit(target, track, None).drag = true;
+}
+
 /// How a text button is drawn: a quiet one is bare text, a filled one carries the action.
 pub(crate) struct Pill<'a> {
     pub label: &'a str,

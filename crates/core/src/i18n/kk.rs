@@ -182,6 +182,7 @@ pub const KK: Strings = Strings {
     view_icons: "Белгішелер",
     view_large: "Ірі белгішелер",
     view_details: "Кесте",
+    view_list: "Тізім",
     view_mosaic: "Мозаика",
     view_columns: "Бағандар",
     view_button: "Көрініс түймесі",

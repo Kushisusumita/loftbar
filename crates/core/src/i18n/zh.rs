@@ -182,6 +182,7 @@ pub const ZH: Strings = Strings {
     view_icons: "图标",
     view_large: "大图标",
     view_details: "详细信息",
+    view_list: "列表",
     view_mosaic: "瀑布流",
     view_columns: "分栏",
     view_button: "查看按钮",

@@ -237,6 +237,8 @@ pub enum Icon {
     Mosaic,
     /// Three upright panes side by side: a folder beside what is in it.
     Columns,
+    /// A table: lines under a line of titles.
+    Rows,
 }
 
 impl Icon {
@@ -432,7 +434,7 @@ impl Icon {
     ];
 
     /// Icons the interface draws itself with.
-    pub const GLYPHS: [Icon; 34] = [
+    pub const GLYPHS: [Icon; 35] = [
         Icon::Tune,
         Icon::Wide,
         Icon::Pen,
@@ -467,11 +469,12 @@ impl Icon {
         Icon::Opacity,
         Icon::Mosaic,
         Icon::Columns,
+        Icon::Rows,
     ];
 
     /// The variant declared last.
     #[cfg(test)]
-    const LAST: Icon = Icon::Columns;
+    const LAST: Icon = Icon::Rows;
 
     pub const fn path(self) -> &'static str {
         match self {
@@ -730,6 +733,7 @@ impl Icon {
             Icon::Opacity => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 3v18M12 7.5h7.8M12 12h9M12 16.5h7.8",
             Icon::Mosaic => "M4 4h6.5v9H4zM13.5 4H20v5h-6.5zM4 16h6.5v4H4zM13.5 12H20v8h-6.5z",
             Icon::Columns => "M4 4h16v16H4zM9.5 4v16M14.5 4v16",
+            Icon::Rows => "M4 5h16v14H4zM4 9.5h16M4 14.5h16M10 9.5V19",
         }
     }
 

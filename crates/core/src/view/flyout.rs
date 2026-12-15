@@ -13,7 +13,7 @@ use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
 use crate::state::{AppState, Ask, Key, Listing, OpenFolder, Surface};
 use crate::target::Target;
 use crate::update::{MoveBlock, move_block};
-use crate::view::{Frame, PANEL_GAP, Pill, SCREEN_MARGIN, panel, scroll_bar, text_button};
+use crate::view::{Frame, PANEL_GAP, Pill, SCREEN_MARGIN, panel, scroll_bar, scroll_bar_under, text_button};
 use crate::wall::Wall;
 
 const PAD: f32 = 14.0;
@@ -78,6 +78,10 @@ const PANES_SHOWN: usize = 3;
 const PANE_GAP: f32 = 16.0;
 const PANE_MIN_H: f32 = 252.0;
 const COLUMNS_WIDTH: f32 = 780.0;
+/// The list: the least a column of names is wide, and the strip under the columns its
+/// scroll bar lies in.
+const LIST_COLUMN: f32 = 196.0;
+const LIST_BAR: f32 = 10.0;
 const CRUMB: TextStyle = TextStyle::new(14.0, Weight::Regular);
 /// The folder a found entry lies in, under its name.
 const PLACE: TextStyle = TextStyle::new(11.0, Weight::Regular);
@@ -94,6 +98,10 @@ pub struct FlyoutLayout {
     pub scroll: ScrollInfo,
     /// From the top of one row of tiles to the top of the next.
     pub pitch: f32,
+    /// In a list: how many names stand in a column. They run down it and on into the
+    /// next column to the right, and it is sideways that the window scrolls: `scroll`
+    /// and `columns` are then counted across, the latter being the columns in view.
+    pub list_rows: Option<usize>,
     /// Where every tile stands when the entries are laid as a wall of pictures.
     pub wall: Option<Wall>,
     /// The columns of the view in columns, from the left: the directories on the way
@@ -113,11 +121,16 @@ pub struct PaneLayout {
 }
 
 impl FlyoutLayout {
-    /// From the top of what is laid out to the top and the bottom of the tile at `index`.
+    /// From where what is laid out begins to where the tile at `index` begins and ends,
+    /// along the way the window scrolls: down, or across in a list.
     fn span(&self, index: usize) -> (f32, f32) {
         match self.wall.as_ref().map(|wall| wall.placed.get(index)) {
             Some(Some(tile)) => (tile.top, tile.bottom()),
             Some(None) => (0.0, 0.0),
+            None if self.list_rows.is_some() => {
+                let left = (index / self.list_rows.unwrap_or(1).max(1)) as f32 * (self.column_w + TILE_GAP);
+                (left, left + self.column_w)
+            }
             None => {
                 let top = (index / self.columns.max(1)) as f32 * self.pitch;
                 (top, top + self.pitch - TILE_GAP)
@@ -127,6 +140,15 @@ impl FlyoutLayout {
 
     /// The tile of the entry at `index`, in the window, at the given scroll.
     pub fn tile(&self, index: usize, scroll: f32) -> Rect {
+        if let Some(rows) = self.list_rows.map(|rows| rows.max(1)) {
+            let (left, _) = self.span(index);
+            return Rect::new(
+                self.grid.x + left - scroll,
+                self.grid.y + (index % rows) as f32 * self.pitch,
+                self.column_w,
+                self.pitch - TILE_GAP,
+            );
+        }
         let column = match &self.wall {
             Some(wall) => wall.placed.get(index).map_or(0, |tile| usize::from(tile.column)),
             None => index % self.columns.max(1),
@@ -140,7 +162,8 @@ impl FlyoutLayout {
     /// or as much of it as the window holds, from its top.
     pub fn scroll_showing(&self, index: usize, scroll: f32) -> f32 {
         let (top, bottom) = self.span(index);
-        let wanted = if top < scroll { top } else { scroll.max(bottom - self.grid.h).min(top) };
+        let page = if self.list_rows.is_some() { self.grid.w } else { self.grid.h };
+        let wanted = if top < scroll { top } else { scroll.max(bottom - page).min(top) };
         wanted.clamp(0.0, self.scroll.max)
     }
 
@@ -151,6 +174,22 @@ impl FlyoutLayout {
         let (last, columns) = (count.saturating_sub(1), self.columns.max(1));
         let at = index.min(last);
         let page_rows = (self.grid.h / self.pitch.max(1.0)).floor().max(1.0) as usize;
+        if let Some(rows) = self.list_rows.map(|rows| rows.max(1)) {
+            // Down a column and up it one name at a time; sideways a column at a time,
+            // and a page is the columns in view.
+            return match key {
+                Key::Up => at.saturating_sub(1),
+                Key::Down => (at + 1).min(last),
+                Key::Left if at >= rows => at - rows,
+                // To the same line of the next column, or to the last name there is one.
+                Key::Right if at / rows < last / rows => (at + rows).min(last),
+                Key::PageUp => at.saturating_sub(rows * columns),
+                Key::PageDown => (at + rows * columns).min(last),
+                Key::Home => 0,
+                Key::End => last,
+                _ => at,
+            };
+        }
         match (key, &self.wall) {
             (Key::Left, _) => at.saturating_sub(1),
             (Key::Right, _) => (at + 1).min(last),
@@ -170,9 +209,10 @@ impl FlyoutLayout {
 
     /// The first entry that begins in view at `scroll`, of `count`.
     pub fn first_in_view(&self, scroll: f32, count: usize) -> usize {
-        let first = match &self.wall {
-            Some(wall) => wall.first_from(scroll).unwrap_or(0),
-            None => ((scroll / self.pitch.max(1.0)).ceil() as usize) * self.columns.max(1),
+        let first = match (&self.wall, self.list_rows) {
+            (Some(wall), _) => wall.first_from(scroll).unwrap_or(0),
+            (None, Some(rows)) => ((scroll / (self.column_w + TILE_GAP).max(1.0)).ceil() as usize) * rows,
+            (None, None) => ((scroll / self.pitch.max(1.0)).ceil() as usize) * self.columns.max(1),
         };
         first.min(count.saturating_sub(1))
     }
@@ -199,6 +239,8 @@ struct Tiling {
     lines: bool,
     /// Pictures laid as a wall: every tile as tall as its picture makes it.
     wall: bool,
+    /// Names down a column and on into the next: a line each, a column wide.
+    list: bool,
 }
 
 /// Whether a wall of pictures is not to be shown yet: of the pictures at its top that
@@ -245,6 +287,7 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
             max_h: GRID_MAX_H,
             lines: false,
             wall: false,
+            list: false,
         },
         ViewMode::Large => Tiling {
             min_column: 132.0,
@@ -255,17 +298,35 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
             max_h: 412.0,
             lines: false,
             wall: false,
+            list: false,
         },
-        ViewMode::Details => {
-            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true, wall: false }
-        }
+        ViewMode::List if !open.searched() => Tiling {
+            min_column: LIST_COLUMN,
+            height: LINE_H,
+            icon: 20.0,
+            glyph: 18.0,
+            picture: 20.0,
+            max_h: GRID_MAX_H,
+            lines: false,
+            wall: false,
+            list: true,
+        },
+        // A column is a list of lines. What a search finds, in that view and in the
+        // list, is shown as a table: it comes from many directories at once, and a
+        // table has room to say which.
+        ViewMode::Details | ViewMode::Columns | ViewMode::List => Tiling {
+            min_column: 0.0,
+            height: LINE_H,
+            icon: 20.0,
+            glyph: 18.0,
+            picture: 20.0,
+            max_h: GRID_MAX_H,
+            lines: true,
+            wall: false,
+            list: false,
+        },
         // The height of a tile is its picture's own; what is not a picture shows its
         // icon in a tile of one shape.
-        // A column is a list of lines; what a search finds in this view is shown as a
-        // table, since it comes from many directories at once.
-        ViewMode::Columns => {
-            Tiling { min_column: 0.0, height: LINE_H, icon: 20.0, glyph: 18.0, picture: 20.0, max_h: GRID_MAX_H, lines: true, wall: false }
-        }
         ViewMode::Mosaic => Tiling {
             min_column: MOSAIC_COLUMN_LEAST,
             height: MOSAIC_COLUMN_LEAST,
@@ -275,6 +336,7 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
             max_h: MOSAIC_MAX_H,
             lines: false,
             wall: true,
+            list: false,
         },
     }
 }
@@ -339,7 +401,7 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     let min_w = match s.behavior.view {
         ViewMode::Icons if count <= WIDE_FROM => MIN_WIDTH,
         ViewMode::Icons | ViewMode::Large => WIDE_MIN_WIDTH,
-        ViewMode::Details => DETAILS_WIDTH,
+        ViewMode::Details | ViewMode::List => DETAILS_WIDTH,
         ViewMode::Mosaic => MOSAIC_WIDTH,
         ViewMode::Columns if in_panes => COLUMNS_WIDTH,
         ViewMode::Columns => DETAILS_WIDTH,
@@ -379,11 +441,26 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
             Wall::lay(open.shown().iter().map(shape_of), columns, column_w, TILE_GAP)
         }
     });
-    let content = wall.as_ref().map_or_else(|| grid_height(count, columns, kind.height), |wall| wall.height);
     // A table has the titles of its columns over it.
     let body_top = PAD + HEADER + HEADER_GAP + if kind.lines && count > 0 && !in_panes { TITLES_H } else { 0.0 };
-    let tail = if s.moving.is_some() { 10.0 + MOVE_BAR } else { 0.0 } + STATUS_GAP + STATUS_H + BOTTOM_PAD;
+    // A list has its scroll bar under it.
+    let under = if kind.list { LIST_BAR } else { 0.0 };
+    let tail = under + if s.moving.is_some() { 10.0 + MOVE_BAR } else { 0.0 } + STATUS_GAP + STATUS_H + BOTTOM_PAD;
     let room = (s.screen.h - SCREEN_MARGIN - y - body_top - tail).max(TILE_H);
+    // A list fills a column with as many names as the window may be tall, then the
+    // next: few names make a short window, many make it scroll sideways.
+    let pitch = kind.height + TILE_GAP;
+    let list_rows = kind.list.then(|| count.clamp(1, (((kind.max_h.min(room) + TILE_GAP) / pitch).floor() as usize).max(1)));
+    let content = match (&wall, list_rows) {
+        (Some(wall), _) => wall.height,
+        (None, Some(rows)) => grid_height(rows, 1, kind.height),
+        (None, None) => grid_height(count, columns, kind.height),
+    };
+    // How far a list reaches to the right, all its columns counted.
+    let across = list_rows.map(|rows| {
+        let all = count.div_ceil(rows).max(1) as f32;
+        all * (column_w + TILE_GAP) - TILE_GAP
+    });
     // Columns stand side by side, the last of them the directory the window is in. All
     // are as tall as the longest needs, within what a window may take.
     let depth = open.rel.len();
@@ -421,8 +498,13 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
         columns,
         column_w,
         grid: here.map_or(Rect::new(PAD, body_top, inner, viewport), |(rect, _)| rect),
-        scroll: here.map_or(ScrollInfo { max: (content - viewport).max(0.0), page: viewport }, |(_, scroll)| scroll),
-        pitch: kind.height + TILE_GAP,
+        scroll: match (here, across) {
+            (Some((_, scroll)), _) => scroll,
+            (None, Some(across)) => ScrollInfo { max: (across - inner).max(0.0), page: inner },
+            (None, None) => ScrollInfo { max: (content - viewport).max(0.0), page: viewport },
+        },
+        pitch,
+        list_rows,
         wall,
         panes,
         dialog,
@@ -671,12 +753,13 @@ fn skeleton(b: &mut Builder, open: &OpenFolder, l: &FlyoutLayout, kind: Tiling) 
         }
         return;
     }
-    let shown = (((l.grid.h + TILE_GAP) / l.pitch).ceil() as usize * l.columns).min(open.expected);
+    let in_view = l.list_rows.unwrap_or_else(|| ((l.grid.h + TILE_GAP) / l.pitch).ceil() as usize) * l.columns;
+    let shown = in_view.min(open.expected);
     for index in 0..shown {
         let rect = l.tile(index, 0.0);
         let key = Target::Deco(30_000 + index as u16);
         b.begin_group(&key, rect, Some(clip)).enter = Some(Enter::Rise { delay_ms: 160 });
-        let (glyph, name) = if kind.lines {
+        let (glyph, name) = if kind.lines || kind.list {
             let at = columns(rect.x, rect.y, rect.w, rect.h);
             (
                 Rect::new(rect.x + 8.0, rect.y + (rect.h - kind.icon) / 2.0, kind.icon, kind.icon),
@@ -1023,10 +1106,14 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
     let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none() && s.takes_drops();
 
     let kind = tiling(s, open);
-    let pitch = l.pitch;
-    let first_row = (scroll / pitch).floor() as usize;
-    let last_row = ((scroll + l.grid.h) / pitch).ceil() as usize;
-    let visible = (first_row * l.columns)..(last_row * l.columns).min(entries.len());
+    // What shows: the rows of tiles between the top of the window and its bottom, or in
+    // a list the columns between its sides.
+    let (stride, page, across) = match l.list_rows {
+        Some(rows) => (l.column_w + TILE_GAP, l.grid.w, rows),
+        None => (l.pitch, l.grid.h, l.columns),
+    };
+    let (first, last) = ((scroll / stride).floor() as usize, ((scroll + page) / stride).ceil() as usize);
+    let visible = (first * across).min(entries.len())..(last * across).min(entries.len());
     for (index, entry) in entries.iter().enumerate().skip(visible.start).take(visible.len()) {
         let rect = l.tile(index, scroll);
         let target = Target::Item(entry.name.clone());
@@ -1075,6 +1162,13 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
                 let glyph = Rect::new(rect.x + 8.0, rect.y + ((rect.h - side) / 2.0).round(), side, side);
                 (glyph, at.name, Rect::new(at.name.x - 6.0, rect.y + 2.0, at.name.w + 6.0, rect.h - 4.0), HAlign::Start)
             }
+            // A line of a list: the icon, then the name as far as the button that opens
+            // the entry's menu.
+            None if kind.list => {
+                let glyph = Rect::new(rect.x + 8.0, rect.y + ((rect.h - side) / 2.0).round(), side, side);
+                let name = Rect::new(rect.x + 36.0, rect.y, (rect.w - 36.0 - 28.0).max(20.0), rect.h);
+                (glyph, name, Rect::new(name.x - 6.0, rect.y + 2.0, name.w + 6.0, rect.h - 4.0), HAlign::Start)
+            }
             None => {
                 // The picture is kept clear of the tile's top edge, so that an upright
                 // one does not reach out of the tile; an icon stands in the middle of
@@ -1099,7 +1193,7 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
                 rect: field,
                 text: rename.value.clone(),
                 style: SMALL,
-                centered: !kind.lines,
+                centered: !(kind.lines || kind.list),
                 fg: pal.fg,
                 bg: pal.field(),
                 border,
@@ -1173,7 +1267,7 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         if carried.is_none() {
             // The "more" button shows while the tile is hovered and counts as part of it.
             let more = Target::ItemMore(entry.name.clone());
-            let spot = if kind.lines {
+            let spot = if kind.lines || kind.list {
                 Rect::new(rect.right() - 27.0, rect.y + (rect.h - 24.0) / 2.0, 24.0, 24.0)
             } else {
                 Rect::new(rect.right() - 26.0, rect.y + 2.0, 24.0, 24.0)
@@ -1188,7 +1282,11 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         b.end_group();
     }
 
-    scroll_bar(b, Surface::Flyout, l.grid, scroll, l.scroll);
+    if l.list_rows.is_some() {
+        scroll_bar_under(b, Surface::Flyout, l.grid, scroll, l.scroll);
+    } else {
+        scroll_bar(b, Surface::Flyout, l.grid, scroll, l.scroll);
+    }
 }
 
 fn move_bar(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
@@ -1352,6 +1450,70 @@ mod tests {
 
     fn files(count: usize) -> Vec<Entry> {
         (0..count).map(|n| entry(&format!("Файл {n:02}.txt"), EntryKind::File)).collect()
+    }
+
+    fn listed(count: usize) -> (AppState, FlyoutLayout) {
+        let mut s = state(files(count), &[]);
+        s.behavior.view = ViewMode::List;
+        let l = layout(&s, &MonoMeasure).expect("open");
+        (s, l)
+    }
+
+    #[test]
+    fn a_list_runs_down_a_column_and_on_into_the_next() {
+        let (_, l) = listed(30);
+        let rows = l.list_rows.expect("a list");
+        assert!(rows < 30 && l.columns >= 3, "{rows} to a column, {} columns in view", l.columns);
+        let (first, second, next) = (l.tile(0, 0.0), l.tile(1, 0.0), l.tile(rows, 0.0));
+        assert_eq!((second.x, second.y), (first.x, first.y + l.pitch), "the second name stands under the first");
+        assert_eq!((next.y, next.x), (first.y, first.x + l.column_w + TILE_GAP), "a full column is followed by the next, from its top");
+        assert_eq!(l.scroll.max, 0.0, "thirty names fit side by side");
+        // A few names make one short column, and a window no taller than they need.
+        let (_, few) = listed(4);
+        assert_eq!(few.list_rows, Some(4));
+        assert!(few.rect.h < l.rect.h);
+    }
+
+    #[test]
+    fn a_long_list_scrolls_sideways_and_builds_only_the_columns_in_view() {
+        let (mut s, l) = listed(400);
+        let rows = l.list_rows.expect("a list");
+        assert!(l.scroll.max > 0.0 && l.scroll.page == l.grid.w);
+        let first = scene(&s);
+        let shown = |sc: &crate::scene::Scene, n: usize| sc.has_hit(&Target::Item(format!("Файл {n:02}.txt")));
+        assert!(shown(&first, 0) && shown(&first, rows * l.columns - 1) && !shown(&first, rows * (l.columns + 1)));
+        // The bar lies under the columns, longer than it is thick: it is dragged sideways.
+        let bar = first.hits.iter().find(|hit| hit.target == Target::ScrollBar(Surface::Flyout)).expect("a scroll bar");
+        assert!(bar.rect.w > bar.rect.h && bar.rect.y >= l.grid.bottom());
+        // Scrolled two columns on, the first column is gone and the names keep their lines.
+        let stride = l.column_w + TILE_GAP;
+        s.open.as_mut().expect("open").scroll = 2.0 * stride;
+        let scrolled = scene(&s);
+        assert!(!shown(&scrolled, 0) && shown(&scrolled, 2 * rows));
+        assert_eq!(l.tile(2 * rows, 2.0 * stride), l.tile(0, 0.0));
+        assert_eq!(l.scroll_showing(rows * (l.columns + 2), 0.0), 3.0 * stride, "just far enough to bring the column in");
+        assert_eq!(l.first_in_view(2.0 * stride, 400), 2 * rows);
+    }
+
+    #[test]
+    fn in_a_list_the_arrows_walk_down_a_column_and_across_to_the_next() {
+        let (_, l) = listed(400);
+        let rows = l.list_rows.expect("a list");
+        let step = |from: usize, key: Key| l.step(from, 400, key);
+        assert_eq!((step(0, Key::Down), step(1, Key::Up), step(0, Key::Up)), (1, 0, 0));
+        assert_eq!(
+            (step(rows - 1, Key::Down), step(rows, Key::Up)),
+            (rows, rows - 1),
+            "off the foot of a column onto the head of the next"
+        );
+        assert_eq!((step(3, Key::Right), step(rows + 3, Key::Left), step(3, Key::Left)), (rows + 3, 3, 3));
+        assert_eq!(step(0, Key::PageDown), rows * l.columns);
+        assert_eq!((step(5, Key::Home), step(5, Key::End)), (0, 399));
+        // From the column before the last, right lands on the last name when the last
+        // column is too short to have that line; from the last column it stays.
+        let last_head = (399 / rows) * rows;
+        assert_eq!(step(last_head - 1, Key::Right), 399);
+        assert_eq!(step(399, Key::Right), 399);
     }
 
     fn scene(s: &AppState) -> crate::scene::Scene {
@@ -1593,6 +1755,15 @@ mod search_tests {
 
     fn scene(s: &AppState) -> crate::scene::Scene {
         build(s, &MonoMeasure).expect("a folder window").scene
+    }
+
+    #[test]
+    fn what_a_search_finds_is_a_table_in_the_list_too() {
+        let mut s = searching("отчёт", Some(vec![Entry { name: "2024\\Отчёт.docx".into(), ..Entry::default() }]));
+        s.behavior.view = ViewMode::List;
+        let l = layout(&s, &MonoMeasure).expect("open");
+        assert_eq!((l.list_rows, l.columns), (None, 1));
+        assert!(scene(&s).has_text("2024\\Отчёт.docx"), "named with the folder it lies in");
     }
 
     #[test]

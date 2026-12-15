@@ -175,6 +175,9 @@ pub enum ViewMode {
     Large,
     /// One entry to a line, with when it was changed, its kind and its size.
     Details,
+    /// Names with small icons, running down a column and on into the next, as File
+    /// Explorer's list does: the most names in the least room.
+    List,
     /// Pictures laid as a wall: columns of one width, every picture as tall as its own
     /// proportions make it, each put where the wall is lowest.
     Mosaic,
@@ -184,7 +187,8 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 5] = [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::Mosaic, ViewMode::Columns];
+    pub const ALL: [ViewMode; 6] =
+        [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::List, ViewMode::Mosaic, ViewMode::Columns];
 }
 
 /// What the entries of a folder window are ordered by. Folders always come first.

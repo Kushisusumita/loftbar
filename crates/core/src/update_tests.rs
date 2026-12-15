@@ -3872,3 +3872,29 @@ fn a_folder_in_a_column_above_takes_files_in() {
     let spots = app.flyout_spots();
     assert!(spots.contains(&(Target::PaneItem(0, "Проекты".into()), into("C:\\Работа\\Проекты"))), "{spots:?}");
 }
+
+// ── The list ────────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_list_is_chosen_like_any_view_and_the_wheel_and_the_keys_turn_it_sideways() {
+    let mut app = App::new();
+    app.open_with(WORK, (0..400).map(|n| file(&format!("f{n:03}.txt"))).collect());
+    app.click(Target::ViewButton);
+    app.pick("Список");
+    assert_eq!(app.s.behavior.view, ViewMode::List);
+    assert!(app.saved());
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    let rows = l.list_rows.expect("names in columns");
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 120.0 });
+    assert_eq!(app.open().scroll, 120.0, "the wheel moves the columns");
+    // The keyboard starts on the first name of the first column wholly in view.
+    app.key(Key::Down);
+    assert_eq!(app.open().cursor, Some(rows));
+    app.key(Key::End);
+    assert_eq!((app.open().cursor, app.open().scroll), (Some(399), l.scroll.max), "the last column is brought in");
+    app.key(Key::Home);
+    assert_eq!((app.open().cursor, app.open().scroll), (Some(0), 0.0));
+    // The bar under the columns is dragged from end to end.
+    app.send(Msg::Drag { target: Target::ScrollBar(Surface::Flyout), fraction: 1.0, spot: Point::new(1.0, 0.5) });
+    assert_eq!(app.open().scroll, l.scroll.max);
+}
