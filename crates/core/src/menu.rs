@@ -328,7 +328,7 @@ fn view_menu(s: &AppState) -> Vec<MenuItem> {
         ViewMode::Icons => (t.view_icons, Icon::Grid),
 
         ViewMode::Details => (t.view_details, Icon::Rows),
-        ViewMode::List => (t.view_list, Icon::List),
+        ViewMode::List => (t.view_list, Icon::Names),
         ViewMode::Mosaic => (t.view_mosaic, Icon::Mosaic),
         ViewMode::Columns => (t.view_columns, Icon::Columns),
     };

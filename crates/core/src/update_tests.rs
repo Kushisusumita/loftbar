@@ -3888,9 +3888,17 @@ fn the_list_is_chosen_like_any_view_and_the_wheel_and_the_keys_turn_it_sideways(
     assert!(app.saved());
     let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
     let rows = l.list_rows.expect("names in columns");
-    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 120.0 });
-    assert_eq!(app.open().scroll, 120.0, "the wheel moves the columns");
-    // The keyboard starts on the first name of the first column wholly in view.
+    // A notch of the wheel is a whole column, whatever a notch is worth; a longer turn
+    // is as many columns as it covers.
+    let stride = l.column_w + 4.0;
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 64.0 });
+    assert_eq!(app.open().scroll, stride, "the wheel moves the columns, a whole one at a time");
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 2.1 * stride });
+    assert_eq!(app.open().scroll, 3.0 * stride);
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: -64.0 });
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: -64.0 });
+    assert_eq!(app.open().scroll, stride);
+    // The keyboard starts on the first name of the first column in view.
     app.key(Key::Down);
     assert_eq!(app.open().cursor, Some(rows));
     app.key(Key::End);
