@@ -155,7 +155,7 @@ fn heading(title: &str) -> Row {
 }
 
 fn look_rows(s: &AppState) -> Vec<Row> {
-    let (look, t) = (&s.look, s.t());
+    let (look, b, t) = (&s.look, &s.behavior, s.t());
     let own_colors = look.theme == Theme::Dark;
     let set_by = if own_colors { "" } else { t.set_by_windows };
     let material = (look.bar_opacity.get(), look.win_opacity.get(), look.blur.get());
@@ -167,9 +167,7 @@ fn look_rows(s: &AppState) -> Vec<Row> {
         IconColor::Auto => (false, String::new()),
         IconColor::Custom(color) => (true, color.to_hex()),
     };
-    let height = look.bar_height;
-    let closed = s.closed_edges();
-    let closed_edges = Position::ALL.iter().enumerate().fold(0u8, |bits, (at, edge)| bits | (u8::from(closed.has(*edge)) << at));
+    let (height, limit) = (look.bar_height, b.name_limit);
     let swatches = |key, colors, selected, own: Option<Hex>| Control::Swatches { key, colors, selected, own: own.map(|own| own.0) };
     vec![
         heading(t.section_colors),
@@ -221,35 +219,15 @@ fn look_rows(s: &AppState) -> Vec<Row> {
         .icon(Icon::Archive),
         range(t.font_size, RangeKey::FontSize, look.font_size.fraction(), format!("{}%", look.font_size.get())).icon(Icon::Ruler),
         range(t.blur, RangeKey::Blur, look.blur.fraction(), format!("{} px", look.blur.get())).icon(Icon::Cloud),
+        switch(t.motion, "", SwitchKey::Motion, b.motion).icon(Icon::Zap),
         heading(t.section_panel),
-        Row::new(
-            t.position,
-            if closed_edges == 0 { "" } else { t.edge_shared },
-            Control::Seg {
-                key: SegKey::Position,
-                options: vec![t.position_top, t.position_left, t.position_right],
-                selected: Some(look.position as usize),
-                closed: closed_edges,
-            },
-        )
-        .icon(Icon::Dock),
-        switch(t.mind_monitors, t.mind_monitors_hint, SwitchKey::MindMonitors, s.behavior.mind_monitors).icon(Icon::Monitor),
         seg(t.shape, "", SegKey::Shape, [t.shape_bar, t.shape_island], Some(look.shape as usize)).icon(Icon::Pill),
         range(t.gap, RangeKey::Gap, look.gap.fraction(), format!("{} px", look.gap.get())).enabled(island).icon(Icon::Wide),
         range(t.bar_height, RangeKey::BarHeight, height.fraction(), format!("{} px", height.get())).icon(Icon::Ruler),
         range(t.bar_opacity, RangeKey::BarOpacity, look.bar_opacity.fraction(), format!("{}%", look.bar_opacity.get())).icon(Icon::Opacity),
-        heading(t.section_windows),
-        range(t.win_opacity, RangeKey::WinOpacity, look.win_opacity.fraction(), format!("{}%", look.win_opacity.get())).icon(Icon::Opacity),
-        range(t.radius, RangeKey::Radius, look.radius.fraction(), format!("{} px", look.radius.get())).icon(Icon::Circle),
-    ]
-}
-
-fn behavior_rows(s: &AppState) -> Vec<Row> {
-    let (b, t) = (&s.behavior, s.t());
-    let delay = Control::Range { key: RangeKey::RevealDelay, fraction: b.reveal_delay.fraction(), text: format!("{} ms", b.reveal_ms()) };
-    let limit = b.name_limit;
-    vec![
-        heading(t.section_display),
+        switch(t.gear, t.gear_hint, SwitchKey::Gear, b.gear).icon(Icon::Tune),
+        // How the folders stand on the panel and what is written beside them.
+        heading(t.tab_folders),
         seg(t.folder_size, "", SegKey::FolderSize, [t.size_compact, t.size_stretch], Some(usize::from(b.stretch))).icon(Icon::Grid),
         seg(t.align, "", SegKey::Align, [t.align_left, t.align_center, t.align_right], Some(b.align as usize))
             .enabled(!b.stretch)
@@ -259,30 +237,61 @@ fn behavior_rows(s: &AppState) -> Vec<Row> {
         range(t.name_limit, RangeKey::NameLimit, limit.fraction(), limit.get().to_string()).enabled(b.shorten).icon(Icon::Hash),
         // A count stands beside a name: without names there is nothing to switch.
         switch(t.counts, t.counts_hint, SwitchKey::Counts, b.counts).enabled(b.names).icon(Icon::List),
-        switch(t.tooltips, t.tooltips_hint, SwitchKey::Tooltips, b.tooltips).icon(Icon::Chat),
-        switch(t.gear, t.gear_hint, SwitchKey::Gear, b.gear).icon(Icon::Tune),
-        heading(t.section_navigation),
-        switch(t.drag_reorder, "", SwitchKey::DragReorder, b.drag_reorder).icon(Icon::Move),
-        switch(t.hover_open, "", SwitchKey::HoverOpen, b.hover_open).icon(Icon::Navigate),
-        switch(t.wheel, "", SwitchKey::Wheel, b.wheel).icon(Icon::Mouse),
-        switch(t.arrows, "", SwitchKey::Arrows, b.arrows).icon(Icon::Wide),
-        switch(t.list, "", SwitchKey::List, b.list).icon(Icon::List),
+        heading(t.section_windows),
+        range(t.win_opacity, RangeKey::WinOpacity, look.win_opacity.fraction(), format!("{}%", look.win_opacity.get())).icon(Icon::Opacity),
+        range(t.radius, RangeKey::Radius, look.radius.fraction(), format!("{} px", look.radius.get())).icon(Icon::Circle),
+    ]
+}
+
+fn behavior_rows(s: &AppState) -> Vec<Row> {
+    let (b, t) = (&s.behavior, s.t());
+    let delay = Control::Range { key: RangeKey::RevealDelay, fraction: b.reveal_delay.fraction(), text: format!("{} ms", b.reveal_ms()) };
+    let closed = s.closed_edges();
+    let closed_edges = Position::ALL.iter().enumerate().fold(0u8, |bits, (at, edge)| bits | (u8::from(closed.has(*edge)) << at));
+    vec![
+        // Where the panel stands, beside the switch that closes edges to it.
+        heading(t.section_panel),
+        Row::new(
+            t.position,
+            if closed_edges == 0 { "" } else { t.edge_shared },
+            Control::Seg {
+                key: SegKey::Position,
+                options: vec![t.position_top, t.position_left, t.position_right],
+                selected: Some(s.look.position as usize),
+                closed: closed_edges,
+            },
+        )
+        .icon(Icon::Dock),
+        switch(t.mind_monitors, t.mind_monitors_hint, SwitchKey::MindMonitors, b.mind_monitors).icon(Icon::Monitor),
         heading(t.section_auto_hide),
         switch(t.auto_hide, t.auto_hide_hint, SwitchKey::AutoHide, b.auto_hide).icon(Icon::Hide),
         Row::new(t.reveal_delay, t.reveal_delay_hint, delay).enabled(b.auto_hide).icon(Icon::Timer),
         // A panel that never hides has no edge to keep closed.
         switch(t.desktop_only, t.desktop_only_hint, SwitchKey::DesktopOnly, b.desktop_only).enabled(b.auto_hide).icon(Icon::Home),
         switch(t.taskbar_auto_hide, t.windows_setting, SwitchKey::TaskbarAutoHide, s.toggles.taskbar_auto_hide).icon(Icon::Monitor),
-        heading(t.section_window),
-        switch(t.search_button, "", SwitchKey::SearchButton, b.search_button).icon(Icon::Search),
-        switch(t.view_button, "", SwitchKey::ViewButton, b.view_button).icon(Icon::Grid),
-        switch(t.sort_button, "", SwitchKey::SortButton, b.sort_button).icon(Icon::Sort),
-        switch(t.new_folder_button, "", SwitchKey::NewFolderButton, b.new_folder_button).icon(Icon::NewDir),
+        heading(t.section_navigation),
+        switch(t.drag_reorder, "", SwitchKey::DragReorder, b.drag_reorder).icon(Icon::Move),
+        switch(t.hover_open, "", SwitchKey::HoverOpen, b.hover_open).icon(Icon::Navigate),
+        switch(t.wheel, "", SwitchKey::Wheel, b.wheel).icon(Icon::Mouse),
+        switch(t.arrows, "", SwitchKey::Arrows, b.arrows).icon(Icon::Wide),
+        switch(t.list, "", SwitchKey::List, b.list).icon(Icon::List),
+        switch(t.tooltips, t.tooltips_hint, SwitchKey::Tooltips, b.tooltips).icon(Icon::Chat),
+    ]
+}
+
+fn window_rows(s: &AppState) -> Vec<Row> {
+    let (b, t) = (&s.behavior, s.t());
+    vec![
         heading(t.section_files),
         switch(t.thumbnails, t.thumbnails_hint, SwitchKey::Thumbnails, b.thumbnails).icon(Icon::Img),
         switch(t.show_hidden, t.show_hidden_hint, SwitchKey::Hidden, b.show_hidden).icon(Icon::Eye),
         switch(t.show_extensions, "", SwitchKey::Extensions, b.extensions).icon(Icon::Text),
         switch(t.confirm_delete, "", SwitchKey::ConfirmDelete, b.confirm_delete).icon(Icon::Shield),
+        heading(t.section_buttons),
+        switch(t.search_button, "", SwitchKey::SearchButton, b.search_button).icon(Icon::Search),
+        switch(t.view_button, "", SwitchKey::ViewButton, b.view_button).icon(Icon::Grid),
+        switch(t.sort_button, "", SwitchKey::SortButton, b.sort_button).icon(Icon::Sort),
+        switch(t.new_folder_button, "", SwitchKey::NewFolderButton, b.new_folder_button).icon(Icon::NewDir),
     ]
 }
 
@@ -292,7 +301,6 @@ fn general_rows(s: &AppState) -> Vec<Row> {
         Row::new(t.language, "", Control::Choice { key: ButtonKey::Language, label: s.language.label(t).to_owned(), extra: None })
             .icon(Icon::Lang),
         switch(t.autostart, "", SwitchKey::Autostart, s.toggles.autostart).icon(Icon::Power),
-        switch(t.motion, "", SwitchKey::Motion, b.motion).icon(Icon::Zap),
         switch(t.toasts, t.toasts_hint, SwitchKey::Toasts, b.toasts).icon(Icon::Bell),
     ]
 }
@@ -341,6 +349,7 @@ fn rows(s: &AppState, tab: SettingsTab) -> Vec<Row> {
     match tab {
         SettingsTab::Look => look_rows(s),
         SettingsTab::Behavior => behavior_rows(s),
+        SettingsTab::Window => window_rows(s),
         SettingsTab::Folders => folder_rows(s),
         SettingsTab::General => general_rows(s),
         SettingsTab::About => about_rows(s),
@@ -815,7 +824,7 @@ mod tests {
         let mut s = state(SettingsTab::Behavior);
         s.screen = Size::new(1440.0, 4000.0);
         let sc = scene(&s);
-        let headings = ["Отображение", "Навигация", "Автоскрытие", "Файлы"];
+        let headings = ["Панель", "Автоскрытие", "Навигация"];
         let tops: Vec<f32> = headings
             .iter()
             .map(|words| {
@@ -827,8 +836,8 @@ mod tests {
         assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "in order, top to bottom");
         let below =
             |words: &str| sc.nodes.iter().find(|n| matches!(&n.paint, Paint::Text { text, .. } if text == words)).expect("row").rect.y;
-        assert!(below("Прокрутка колёсиком") > tops[1] && below("Прокрутка колёсиком") < tops[2]);
-        assert!(below("Задержка появления") > tops[2] && below("Задержка появления") < tops[3]);
+        assert!(below("Задержка появления") > tops[1] && below("Задержка появления") < tops[2]);
+        assert!(below("Прокрутка колёсиком") > tops[2]);
     }
 
     #[test]
@@ -927,12 +936,75 @@ mod tests {
     fn what_is_about_the_program_as_a_whole_has_a_tab_of_its_own_and_about_names_the_licence() {
         let general = scene(&state(SettingsTab::General));
         assert!(general.has_hit(&Target::Button(ButtonKey::Language)));
-        assert!(general.has_hit(&Target::Switch(SwitchKey::Autostart)) && general.has_hit(&Target::Switch(SwitchKey::Motion)));
+        assert!(general.has_hit(&Target::Switch(SwitchKey::Autostart)) && general.has_hit(&Target::Switch(SwitchKey::Toasts)));
         let mut s = state(SettingsTab::Behavior);
         s.screen = Size::new(1440.0, 4000.0);
         assert!(!scene(&s).has_hit(&Target::Button(ButtonKey::Language)), "and is not repeated under Behavior");
         let about = scene(&state(SettingsTab::About));
         assert!(about.has_text("Лицензия") && about.has_text("Открытый исходный код, лицензия MIT"));
+    }
+
+    /// Every control a tab holds when nothing of it is cut off by the screen.
+    fn held(tab: SettingsTab) -> Vec<Target> {
+        let mut s = state(tab);
+        s.screen = Size::new(1440.0, 4000.0);
+        let is_a_setting = |target: &Target| matches!(target, Target::Switch(_) | Target::Seg(..) | Target::Range(_) | Target::Button(_));
+        scene(&s).hits.into_iter().map(|hit| hit.target).filter(is_a_setting).collect()
+    }
+
+    #[test]
+    fn how_things_look_is_on_one_tab_and_what_the_panel_does_on_another() {
+        let look = held(SettingsTab::Look);
+        for key in [SwitchKey::Motion, SwitchKey::Gear, SwitchKey::Names, SwitchKey::Shorten, SwitchKey::Counts] {
+            assert!(look.contains(&Target::Switch(key)), "{key:?} is about the look");
+        }
+        assert!(look.contains(&Target::Seg(SegKey::FolderSize, 0)) && look.contains(&Target::Seg(SegKey::Shape, 0)));
+
+        let behavior = held(SettingsTab::Behavior);
+        for key in [SwitchKey::MindMonitors, SwitchKey::AutoHide, SwitchKey::DesktopOnly, SwitchKey::Wheel, SwitchKey::Tooltips] {
+            assert!(behavior.contains(&Target::Switch(key)), "{key:?} is about what the panel does");
+        }
+        assert!(behavior.contains(&Target::Seg(SegKey::Position, 0)), "where the panel stands is beside the edges closed to it");
+    }
+
+    #[test]
+    fn what_a_folder_window_shows_has_a_tab_of_its_own() {
+        let window = held(SettingsTab::Window);
+        let files = [SwitchKey::Thumbnails, SwitchKey::Hidden, SwitchKey::Extensions, SwitchKey::ConfirmDelete];
+        let buttons = [SwitchKey::SearchButton, SwitchKey::ViewButton, SwitchKey::SortButton, SwitchKey::NewFolderButton];
+        let expected: Vec<Target> = files.into_iter().chain(buttons).map(Target::Switch).collect();
+        assert_eq!(window, expected, "the files first, then the buttons, and nothing else");
+        let mut s = state(SettingsTab::Window);
+        s.screen = Size::new(1440.0, 4000.0);
+        let sc = scene(&s);
+        assert!(sc.has_text("Файлы") && sc.has_text("Кнопки"));
+        assert_eq!(sc.scroll.max, 0.0, "short enough to be seen whole");
+    }
+
+    #[test]
+    fn no_setting_is_on_two_tabs() {
+        let mut seen: Vec<(Target, SettingsTab)> = Vec::new();
+        for tab in SettingsTab::ALL {
+            for target in held(tab) {
+                if let Some((_, other)) = seen.iter().find(|(known, _)| *known == target) {
+                    panic!("{target:?} is on {other:?} and on {tab:?}");
+                }
+                seen.push((target, tab));
+            }
+        }
+        assert!(seen.len() > 50, "and they were all looked at: {}", seen.len());
+    }
+
+    #[test]
+    fn six_tabs_stand_side_by_side_inside_the_window_in_every_language() {
+        for lang in Lang::ALL {
+            let mut s = state(SettingsTab::General);
+            s.system_lang = lang;
+            let frame = build(&s, &MonoMeasure).expect("open");
+            let tabs: Vec<Rect> = SettingsTab::ALL.iter().map(|tab| frame.scene.hit_rect(&Target::SettingsTab(*tab))).collect();
+            assert!(tabs.windows(2).all(|pair| pair[0].right() <= pair[1].x), "{lang:?}: none over another");
+            assert!(tabs[tabs.len() - 1].right() <= frame.rect.w - 12.0, "{lang:?}: the last one ends inside the window");
+        }
     }
 
     #[test]
@@ -1068,8 +1140,8 @@ mod tests {
         let s = state(SettingsTab::Behavior);
         let frame = build(&s, &MonoMeasure).expect("open");
         assert!(frame.scene.scroll.max > 0.0, "more rows than fit");
-        assert!(frame.scene.has_text("Показывать названия"));
-        assert!(frame.scene.has_hit(&Target::Switch(SwitchKey::Names)));
+        assert!(frame.scene.has_text("Учитывать соседние мониторы"));
+        assert!(frame.scene.has_hit(&Target::Switch(SwitchKey::MindMonitors)));
     }
 
     #[test]
@@ -1143,6 +1215,7 @@ mod tests {
     #[test]
     fn counts_cannot_be_switched_while_the_names_they_stand_beside_are_off() {
         let mut s = state(SettingsTab::Look);
+        s.screen = Size::new(1440.0, 4000.0);
         let tab = SettingsTab::ALL.into_iter().find(|tab| {
             s.settings = Some(*tab);
             scene(&s).has_hit(&Target::Switch(SwitchKey::Names))
@@ -1155,7 +1228,8 @@ mod tests {
 
     #[test]
     fn a_switch_knob_slides_between_its_two_ends() {
-        let mut s = state(SettingsTab::Behavior);
+        let mut s = state(SettingsTab::Look);
+        s.screen = Size::new(1440.0, 4000.0);
         let knob_x = |s: &AppState| {
             scene(s)
                 .nodes

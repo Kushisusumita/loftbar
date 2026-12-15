@@ -124,18 +124,21 @@ pub enum SettingsTab {
     General,
     Look,
     Behavior,
+    /// What a folder window shows of the files in it, and which buttons it has.
+    Window,
     Folders,
     About,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 5] =
-        [SettingsTab::General, SettingsTab::Look, SettingsTab::Behavior, SettingsTab::Folders, SettingsTab::About];
+    pub const ALL: [SettingsTab; 6] =
+        [SettingsTab::General, SettingsTab::Look, SettingsTab::Behavior, SettingsTab::Window, SettingsTab::Folders, SettingsTab::About];
 
     pub fn title(self, t: &Strings) -> &'static str {
         match self {
             SettingsTab::Look => t.tab_look,
             SettingsTab::Behavior => t.tab_behavior,
+            SettingsTab::Window => t.tab_window,
             SettingsTab::Folders => t.tab_folders,
             SettingsTab::General => t.section_general,
             SettingsTab::About => t.tab_about,
