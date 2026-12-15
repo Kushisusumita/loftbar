@@ -421,6 +421,10 @@ pub struct Strings {
     pub sort_dimensions: &'static str,
     pub sort_asc: &'static str,
     pub sort_desc: &'static str,
+    /// Where folders stand among the files of a folder window.
+    pub folders_before: &'static str,
+    pub folders_first: &'static str,
+    pub folders_mixed: &'static str,
     /// Followed by the list of forbidden characters.
     pub bad_name: &'static str,
     pub move_question: &'static str,

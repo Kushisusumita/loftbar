@@ -1,7 +1,7 @@
 //! What each menu offers. Items are derived from the state every time they are needed,
 //! so a menu can never show a choice the state no longer supports.
 
-use crate::config::{SortBy, ViewMode};
+use crate::config::{FolderOrder, SortBy, ViewMode};
 use crate::i18n::{Language, Strings};
 use crate::icons::Icon;
 use crate::model::TabId;
@@ -38,6 +38,8 @@ pub enum MenuAction {
     SetLanguage(Language),
     SortBy(SortBy),
     SortDescending(bool),
+    /// Where folders stand among files.
+    SortFolders(FolderOrder),
     SetView(ViewMode),
     /// The family at this place in the list of fonts; none is the one Windows uses.
     SetFont(Option<usize>),
@@ -60,10 +62,24 @@ pub struct MenuItem {
     pub separated: bool,
     pub checked: bool,
     pub enabled: bool,
+    /// Words written above this item: it begins a part of the menu that has a name.
+    pub heading: Option<&'static str>,
+    /// In a menu of several columns, the one this item stands in, counted from the left.
+    pub column: u8,
 }
 
 fn item(label: &str, icon: Icon, action: MenuAction) -> MenuItem {
-    MenuItem { label: label.to_owned(), icon, action, danger: false, separated: false, checked: false, enabled: true }
+    MenuItem {
+        label: label.to_owned(),
+        icon,
+        action,
+        danger: false,
+        separated: false,
+        checked: false,
+        enabled: true,
+        heading: None,
+        column: 0,
+    }
 }
 
 impl MenuItem {
@@ -86,6 +102,11 @@ impl MenuItem {
         self.enabled = on;
         self
     }
+
+    fn headed(mut self, heading: &'static str) -> Self {
+        self.heading = Some(heading);
+        self
+    }
 }
 
 pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
@@ -93,7 +114,6 @@ pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
         MenuKind::AllFolders => Some(t.all_folders),
         MenuKind::AddFolder => Some(t.add_to_panel),
         MenuKind::Languages => Some(t.language),
-        MenuKind::Sort => Some(t.sort_by),
         MenuKind::View => Some(t.view),
         MenuKind::Fonts => Some(t.font),
         MenuKind::GoogleFonts => Some(t.fonts_fetched),
@@ -102,6 +122,8 @@ pub fn menu_title(kind: &MenuKind, t: &Strings) -> Option<&'static str> {
         MenuKind::Colors { what: ColorFor::Icons, .. } => Some(t.icon_color),
         MenuKind::Colors { what: ColorFor::Tint, .. } => Some(t.tint),
         MenuKind::Colors { what: ColorFor::Accent, .. } => Some(t.accent),
+        // The parts of what orders a folder are named one by one, inside the menu.
+        MenuKind::Sort => None,
         MenuKind::Tab(_) | MenuKind::Folder(_) | MenuKind::Panel | MenuKind::Crumbs | MenuKind::Item(_) | MenuKind::SettingsActions => None,
     }
 }
@@ -295,8 +317,21 @@ fn sort_menu(s: &AppState) -> Vec<MenuItem> {
     };
     let mut items: Vec<MenuItem> =
         SortBy::ALL.iter().map(|by| item(label(*by), icon(*by), MenuAction::SortBy(*by)).checked(s.behavior.sort == *by)).collect();
+    items[0].heading = Some(t.sort_by);
     items.push(item(t.sort_asc, Icon::Up, MenuAction::SortDescending(false)).checked(!s.behavior.sort_desc).separated());
     items.push(item(t.sort_desc, Icon::DownArrow, MenuAction::SortDescending(true)).checked(s.behavior.sort_desc));
+    // Where folders stand among the files.
+    let placed = |folders: FolderOrder| {
+        let (label, icon) = match folders {
+            FolderOrder::Before => (t.folders_before, Icon::Sort),
+            FolderOrder::First => (t.folders_first, Icon::Dir),
+            FolderOrder::Mixed => (t.folders_mixed, Icon::Files),
+        };
+        item(label, icon, MenuAction::SortFolders(folders)).checked(s.behavior.sort_folders == folders)
+    };
+    let at = items.len();
+    items.extend(FolderOrder::ALL.into_iter().map(placed));
+    items[at] = items[at].clone().headed(t.tab_folders).separated();
     items
 }
 

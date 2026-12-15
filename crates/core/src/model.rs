@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::config::{FolderConfig, SortBy};
+use crate::config::{FolderConfig, FolderOrder, Order, SortBy};
 use crate::icons::Icon;
 use crate::names::split_ext;
 
@@ -294,10 +294,14 @@ fn is_one_of(ext: &str, set: &[&str]) -> bool {
     set.iter().any(|known| known.eq_ignore_ascii_case(ext))
 }
 
-/// Orders entries the way a folder window shows them: folders first, then files, each
-/// group by `by`; equal ones by name, without regard to case. `descending` turns each
-/// group round.
-pub fn sort_entries(entries: &mut [Entry], by: SortBy, descending: bool) {
+/// Orders entries the way a folder window shows them: by what `order` names, equal ones
+/// by name, without regard to case. Folders stand where the order puts them: before
+/// the files, or among them. An order that runs down is the same order turned round;
+/// folders that are always first stay first, and they and the files are each turned
+/// round on their own.
+pub fn sort_entries(entries: &mut [Entry], order: Order) {
+    let by = order.by;
+    let apart = order.folders != FolderOrder::Mixed;
     // A key is worked out once for each entry, not at every comparison.
     entries.sort_by_cached_key(|e| {
         let leaf = e.leaf();
@@ -318,12 +322,16 @@ pub fn sort_entries(entries: &mut [Entry], by: SortBy, descending: bool) {
             SortBy::Attributes => attribute_letters(e.attributes),
             _ => String::new(),
         };
-        (!e.is_dir(), number, words, leaf.to_lowercase(), e.name.len())
+        (apart && !e.is_dir(), number, words, leaf.to_lowercase(), e.name.len())
     });
-    if descending {
-        let (dirs, files) = entries.split_at_mut(entries.partition_point(Entry::is_dir));
-        dirs.reverse();
-        files.reverse();
+    match (order.descending, order.folders) {
+        (false, _) => {}
+        (true, FolderOrder::First) => {
+            let (dirs, files) = entries.split_at_mut(entries.partition_point(Entry::is_dir));
+            dirs.reverse();
+            files.reverse();
+        }
+        (true, FolderOrder::Before | FolderOrder::Mixed) => entries.reverse(),
     }
 }
 
@@ -340,25 +348,49 @@ mod tests {
     }
 
     #[test]
+    fn folders_stand_before_the_files_first_whatever_the_order_or_among_them() {
+        let item = |name: &str, kind, size| Entry { name: name.into(), kind, size, ..Entry::default() };
+        let listed = || {
+            vec![
+                item("b.txt", EntryKind::File, 30),
+                item("Яма", EntryKind::Dir, 0),
+                item("a.txt", EntryKind::File, 10),
+                item("Архив", EntryKind::Dir, 0),
+            ]
+        };
+        let names = |folders, descending| {
+            let mut entries = listed();
+            sort_entries(&mut entries, Order { by: SortBy::Name, descending, folders });
+            entries.into_iter().map(|e| e.name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(FolderOrder::First, false), ["Архив", "Яма", "a.txt", "b.txt"]);
+        assert_eq!(names(FolderOrder::First, true), ["Яма", "Архив", "b.txt", "a.txt"], "first still, each turned round");
+        assert_eq!(names(FolderOrder::Before, false), ["Архив", "Яма", "a.txt", "b.txt"]);
+        assert_eq!(names(FolderOrder::Before, true), ["b.txt", "a.txt", "Яма", "Архив"], "the whole order turned round");
+        assert_eq!(names(FolderOrder::Mixed, false), ["a.txt", "b.txt", "Архив", "Яма"], "each where its name puts it");
+        assert_eq!(names(FolderOrder::Mixed, true), ["Яма", "Архив", "b.txt", "a.txt"]);
+    }
+
+    #[test]
     fn entries_are_ordered_by_kind_by_attributes_and_by_how_large_a_picture_is() {
         let names = |entries: &[Entry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
         let kind = |name: &str, kind: &str| Entry { type_name: kind.into(), ..file(name) };
         let mut entries = vec![kind("b.txt", "Text Document"), kind("a.zip", "Archive"), kind("c.md", "Markdown Source"), file("d.bin")];
-        sort_entries(&mut entries, SortBy::Type, false);
+        sort_entries(&mut entries, Order::by(SortBy::Type, false));
         assert_eq!(names(&entries), ["d.bin", "a.zip", "c.md", "b.txt"], "one without a kind is told by its letters");
-        sort_entries(&mut entries, SortBy::Extension, false);
+        sort_entries(&mut entries, Order::by(SortBy::Extension, false));
         assert_eq!(names(&entries), ["d.bin", "c.md", "b.txt", "a.zip"]);
 
         let marked = |name: &str, attributes| Entry { attributes, ..file(name) };
         let mut entries = vec![marked("read-only.txt", 0x21), marked("plain.txt", 0x20), marked("bare.txt", 0)];
-        sort_entries(&mut entries, SortBy::Attributes, false);
+        sort_entries(&mut entries, Order::by(SortBy::Attributes, false));
         assert_eq!(names(&entries), ["bare.txt", "plain.txt", "read-only.txt"]);
         assert_eq!((attribute_letters(0x21), attribute_letters(0x10), attribute_letters(0x23)), ("RA".into(), "D".into(), "RHA".into()));
 
         let sized = |name: &str, pixels| Entry { pixels, ..file(name) };
         let mut entries =
             vec![sized("wide.png", (200, 100)), sized("tall.png", (100, 200)), sized("small.png", (16, 16)), file("notes.txt")];
-        sort_entries(&mut entries, SortBy::Dimensions, true);
+        sort_entries(&mut entries, Order::by(SortBy::Dimensions, true));
         assert_eq!(names(&entries), ["wide.png", "tall.png", "small.png", "notes.txt"]);
     }
 
@@ -454,15 +486,15 @@ mod tests {
             item("c.txt", EntryKind::File, 20, 2),
         ];
         let names = |entries: &[Entry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
-        sort_entries(&mut entries, SortBy::Size, false);
+        sort_entries(&mut entries, Order::by(SortBy::Size, false));
         assert_eq!(names(&entries), ["Zed", "a.png", "c.txt", "b.txt"]);
-        sort_entries(&mut entries, SortBy::Size, true);
+        sort_entries(&mut entries, Order::by(SortBy::Size, true));
         assert_eq!(names(&entries), ["Zed", "b.txt", "c.txt", "a.png"], "largest first, the folder still on top");
-        sort_entries(&mut entries, SortBy::Modified, true);
+        sort_entries(&mut entries, Order::by(SortBy::Modified, true));
         assert_eq!(names(&entries), ["Zed", "b.txt", "c.txt", "a.png"]);
-        sort_entries(&mut entries, SortBy::Created, true);
+        sort_entries(&mut entries, Order::by(SortBy::Created, true));
         assert_eq!(names(&entries), ["Zed", "a.png", "c.txt", "b.txt"]);
-        sort_entries(&mut entries, SortBy::Extension, false);
+        sort_entries(&mut entries, Order::by(SortBy::Extension, false));
         assert_eq!(names(&entries), ["Zed", "a.png", "b.txt", "c.txt"], "by extension, then by name");
     }
 
@@ -524,7 +556,7 @@ mod tests {
             file("Арбуз.txt"),
             Entry { name: "архив".into(), kind: EntryKind::Dir, ..Entry::default() },
         ];
-        sort_entries(&mut entries, SortBy::Name, false);
+        sort_entries(&mut entries, Order::by(SortBy::Name, false));
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["архив", "Яма", "Арбуз.txt", "яблоко.txt"]);
     }

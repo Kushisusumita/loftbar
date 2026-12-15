@@ -600,9 +600,8 @@ impl Shell {
         let t = self.state.t();
         match effect {
             Effect::ListDir(dir) => {
-                let (by, descending) = (self.state.behavior.sort, self.state.behavior.sort_desc);
-                let hidden = self.state.behavior.show_hidden;
-                self.worker.send(Job::List { dir, by, descending, hidden });
+                let (order, hidden) = (self.state.behavior.order(), self.state.behavior.show_hidden);
+                self.worker.send(Job::List { dir, order, hidden });
             }
             Effect::ReadSizes { dir, wanted } => self.worker.send(Job::Sizes { dir, wanted }),
             Effect::Search { dir, query } => self.worker.send(Job::Search { dir, query, hidden: self.state.behavior.show_hidden }),

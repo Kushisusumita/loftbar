@@ -235,7 +235,7 @@ impl Density {
     }
 }
 
-/// What the entries of a folder window are ordered by. Folders always come first.
+/// What the entries of a folder window are ordered by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SortBy {
@@ -273,6 +273,47 @@ impl SortBy {
     /// order; the directory is read again.
     pub fn reads_files(self) -> bool {
         self == SortBy::Dimensions
+    }
+}
+
+/// Where folders stand among the files of a folder window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FolderOrder {
+    /// Before the files while the order runs up, and after them when it runs down: the
+    /// whole order turns round, as it does in File Explorer.
+    Before,
+    /// Before the files whichever way the order runs.
+    #[default]
+    First,
+    /// Among the files, each where the order puts it.
+    Mixed,
+}
+
+impl FolderOrder {
+    pub const ALL: [FolderOrder; 3] = [FolderOrder::Before, FolderOrder::First, FolderOrder::Mixed];
+}
+
+/// The order a folder window shows its entries in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Order {
+    pub by: SortBy,
+    /// Largest, newest or last in the alphabet first.
+    pub descending: bool,
+    pub folders: FolderOrder,
+}
+
+impl Order {
+    /// By `by`, up or down, with folders first: the order of the settings as they
+    /// start out.
+    pub fn by(by: SortBy, descending: bool) -> Self {
+        Self { by, descending, folders: FolderOrder::default() }
+    }
+
+    /// Whether the order needs something only read when asked for: see
+    /// [`SortBy::reads_files`].
+    pub fn reads_files(self) -> bool {
+        self.by.reads_files()
     }
 }
 
@@ -479,9 +520,16 @@ pub struct Behavior {
     pub sort: SortBy,
     /// Largest, newest or last in the alphabet first.
     pub sort_desc: bool,
+    /// Where folders stand among files.
+    pub sort_folders: FolderOrder,
 }
 
 impl Behavior {
+    /// The order folder windows show their entries in.
+    pub fn order(&self) -> Order {
+        Order { by: self.sort, descending: self.sort_desc, folders: self.sort_folders }
+    }
+
     /// The wait at the screen edge, in milliseconds.
     pub fn reveal_ms(&self) -> u32 {
         u32::from(self.reveal_delay.get()) * 10
@@ -526,6 +574,7 @@ impl Default for Behavior {
             extensions: true,
             sort: SortBy::default(),
             sort_desc: false,
+            sort_folders: FolderOrder::default(),
         }
     }
 }
