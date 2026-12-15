@@ -1,7 +1,7 @@
 //! What each menu offers. Items are derived from the state every time they are needed,
 //! so a menu can never show a choice the state no longer supports.
 
-use crate::config::{FolderOrder, SortBy, ViewMode};
+use crate::config::{FolderOrder, GroupBy, SortBy, ViewMode};
 use crate::i18n::{Language, Strings};
 use crate::icons::Icon;
 use crate::model::TabId;
@@ -40,6 +40,10 @@ pub enum MenuAction {
     SortDescending(bool),
     /// Where folders stand among files.
     SortFolders(FolderOrder),
+    /// What the entries are gathered into groups by.
+    GroupBy(GroupBy),
+    /// Folders are a group of their own, or are not.
+    GroupFolders,
     SetView(ViewMode),
     /// The family at this place in the list of fonts; none is the one Windows uses.
     SetFont(Option<usize>),
@@ -105,6 +109,11 @@ impl MenuItem {
 
     fn headed(mut self, heading: &'static str) -> Self {
         self.heading = Some(heading);
+        self
+    }
+
+    fn in_column(mut self, column: u8) -> Self {
+        self.column = column;
         self
     }
 }
@@ -332,6 +341,17 @@ fn sort_menu(s: &AppState) -> Vec<MenuItem> {
     let at = items.len();
     items.extend(FolderOrder::ALL.into_iter().map(placed));
     items[at] = items[at].clone().headed(t.tab_folders).separated();
+
+    // Beside the order, in a column of its own: what the entries are gathered by.
+    let chosen = s.behavior.group;
+    let gathered =
+        |group: GroupBy, label: &str, icon: Icon| item(label, icon, MenuAction::GroupBy(group)).checked(chosen == group).in_column(1);
+    items.push(gathered(GroupBy::None, t.group_none, Icon::Minus).headed(t.group_by));
+    items.push(gathered(GroupBy::Sort, t.group_same, Icon::Sort));
+    let at = items.len();
+    items.extend(SortBy::ALL.iter().map(|by| gathered(GroupBy::by(*by), label(*by), icon(*by))));
+    items[at].separated = true;
+    items.push(item(t.group_folders, Icon::Dir, MenuAction::GroupFolders).checked(s.behavior.group_folders).separated().in_column(1));
     items
 }
 

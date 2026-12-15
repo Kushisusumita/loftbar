@@ -294,6 +294,56 @@ impl FolderOrder {
     pub const ALL: [FolderOrder; 3] = [FolderOrder::Before, FolderOrder::First, FolderOrder::Mixed];
 }
 
+/// What the entries of a folder window are gathered into groups by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupBy {
+    #[default]
+    None,
+    /// By whatever they are ordered by.
+    Sort,
+    Name,
+    Modified,
+    Type,
+    Size,
+    Created,
+    Extension,
+    Attributes,
+    Dimensions,
+}
+
+impl GroupBy {
+    /// What the entries are gathered by when they are ordered by `sort`.
+    pub fn key(self, sort: SortBy) -> Option<SortBy> {
+        match self {
+            GroupBy::None => None,
+            GroupBy::Sort => Some(sort),
+            GroupBy::Name => Some(SortBy::Name),
+            GroupBy::Modified => Some(SortBy::Modified),
+            GroupBy::Type => Some(SortBy::Type),
+            GroupBy::Size => Some(SortBy::Size),
+            GroupBy::Created => Some(SortBy::Created),
+            GroupBy::Extension => Some(SortBy::Extension),
+            GroupBy::Attributes => Some(SortBy::Attributes),
+            GroupBy::Dimensions => Some(SortBy::Dimensions),
+        }
+    }
+
+    /// The grouping that goes by `by` outright.
+    pub fn by(by: SortBy) -> Self {
+        match by {
+            SortBy::Name => GroupBy::Name,
+            SortBy::Modified => GroupBy::Modified,
+            SortBy::Type => GroupBy::Type,
+            SortBy::Size => GroupBy::Size,
+            SortBy::Created => GroupBy::Created,
+            SortBy::Extension => GroupBy::Extension,
+            SortBy::Attributes => GroupBy::Attributes,
+            SortBy::Dimensions => GroupBy::Dimensions,
+        }
+    }
+}
+
 /// The order a folder window shows its entries in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Order {
@@ -301,19 +351,28 @@ pub struct Order {
     /// Largest, newest or last in the alphabet first.
     pub descending: bool,
     pub folders: FolderOrder,
+    /// What the entries are gathered into groups by, if by anything.
+    pub group: Option<SortBy>,
+    /// Folders are a group of their own, ahead of every other.
+    pub folders_apart: bool,
 }
 
 impl Order {
-    /// By `by`, up or down, with folders first: the order of the settings as they
-    /// start out.
+    /// By `by`, up or down, with folders first and no groups: the order of the settings
+    /// as they start out.
     pub fn by(by: SortBy, descending: bool) -> Self {
-        Self { by, descending, folders: FolderOrder::default() }
+        Self { by, descending, ..Self::default() }
+    }
+
+    /// Whether the entries stand in groups.
+    pub fn grouped(self) -> bool {
+        self.group.is_some() || self.folders_apart
     }
 
     /// Whether the order needs something only read when asked for: see
     /// [`SortBy::reads_files`].
     pub fn reads_files(self) -> bool {
-        self.by.reads_files()
+        self.by.reads_files() || self.group.is_some_and(SortBy::reads_files)
     }
 }
 
@@ -522,12 +581,24 @@ pub struct Behavior {
     pub sort_desc: bool,
     /// Where folders stand among files.
     pub sort_folders: FolderOrder,
+    /// What the entries are gathered into groups by.
+    pub group: GroupBy,
+    /// Folders are a group of their own.
+    pub group_folders: bool,
 }
 
 impl Behavior {
-    /// The order folder windows show their entries in.
+    /// The order folder windows show their entries in. The view in columns has no
+    /// groups: a column is a plain run of names.
     pub fn order(&self) -> Order {
-        Order { by: self.sort, descending: self.sort_desc, folders: self.sort_folders }
+        let grouped = self.view != ViewMode::Columns;
+        Order {
+            by: self.sort,
+            descending: self.sort_desc,
+            folders: self.sort_folders,
+            group: self.group.key(self.sort).filter(|_| grouped),
+            folders_apart: self.group_folders && grouped,
+        }
     }
 
     /// The wait at the screen edge, in milliseconds.
@@ -575,6 +646,8 @@ impl Default for Behavior {
             sort: SortBy::default(),
             sort_desc: false,
             sort_folders: FolderOrder::default(),
+            group: GroupBy::default(),
+            group_folders: false,
         }
     }
 }

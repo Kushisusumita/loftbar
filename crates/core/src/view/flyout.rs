@@ -6,7 +6,9 @@ use crate::geom::{Rect, Size};
 use crate::i18n::{Strings, fill};
 use crate::icons::Icon;
 use crate::menu::{Crumb, crumbs};
-use crate::model::{Entry, Folder};
+use std::ops::Range;
+
+use crate::model::{Entry, Folder, Group, GroupKey, SIZE_STEPS};
 use crate::names::split_ext;
 use crate::scene::{BODY, BODY_MEDIUM, BODY_STRONG, Builder, DropInto, EditSlot, Enter, Fx, HAlign, HoverKind, Paint};
 use crate::scene::{SMALL, ScrollInfo, TITLE, TextMeasure, TextStyle, Weight};
@@ -86,6 +88,9 @@ const COLUMNS_WIDTH: f32 = 780.0;
 /// scroll bar lies in.
 const LIST_COLUMN: f32 = 196.0;
 const LIST_BAR: f32 = 10.0;
+/// The room the name of a group takes over its entries, and how it is written.
+const GROUP_H: f32 = 30.0;
+const GROUP: TextStyle = TextStyle::new(12.0, Weight::Semibold);
 const CRUMB: TextStyle = TextStyle::new(14.0, Weight::Regular);
 /// The folder a found entry lies in, under its name.
 const PLACE: TextStyle = TextStyle::new(11.0, Weight::Regular);
@@ -106,12 +111,28 @@ pub struct FlyoutLayout {
     /// next column to the right, and it is sideways that the window scrolls: `scroll`
     /// and `columns` are then counted across, the latter being the columns in view.
     pub list_rows: Option<usize>,
+    /// Where the groups stand that the entries are gathered into, one for each of the
+    /// groups on show; empty when they are not grouped.
+    pub sections: Vec<Section>,
     /// Where every tile stands when the entries are laid as a wall of pictures.
     pub wall: Option<Wall>,
     /// The columns of the view in columns, from the left: the directories on the way
     /// down, the one the window is in last. Empty in every other view.
     pub panes: Vec<PaneLayout>,
     dialog: Option<Rect>,
+}
+
+/// A group of entries as it is laid out: which entries it holds, and where its name
+/// stands before them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub first: usize,
+    pub count: usize,
+    /// From the top of what is laid out to the top of the name, where groups stand one
+    /// under another.
+    pub top: f32,
+    /// In a list: the place of the name among the lines, counted down the columns.
+    pub slot: usize,
 }
 
 /// One column of the view in columns.
@@ -125,53 +146,91 @@ pub struct PaneLayout {
 }
 
 impl FlyoutLayout {
+    /// The group the entry at `index` stands in, and which of the groups that is.
+    fn section_of(&self, index: usize) -> Option<(usize, &Section)> {
+        let after = self.sections.partition_point(|section| section.first <= index);
+        after.checked_sub(1).map(|at| (at, &self.sections[at]))
+    }
+
+    /// In a list: the place of the entry at `index` among the lines, counted down the
+    /// columns. The names of groups take places too.
+    fn slot_of(&self, index: usize) -> usize {
+        self.section_of(index).map_or(index, |(_, section)| section.slot + 1 + index - section.first)
+    }
+
+    /// In a list: the entry at the place `slot`, of `count`; for a place that holds
+    /// the name of a group, the first entry of the group, and for one left empty at the
+    /// foot of a column, the entry before it.
+    fn entry_at(&self, slot: usize, count: usize) -> usize {
+        let after = self.sections.partition_point(|section| section.slot <= slot);
+        let entry = match after.checked_sub(1).map(|at| &self.sections[at]) {
+            Some(section) => section.first + slot.saturating_sub(section.slot + 1).min(section.count.saturating_sub(1)),
+            None if self.sections.is_empty() => slot,
+            None => 0,
+        };
+        entry.min(count.saturating_sub(1))
+    }
+
     /// From where what is laid out begins to where the tile at `index` begins and ends,
     /// along the way the window scrolls: down, or across in a list.
     fn span(&self, index: usize) -> (f32, f32) {
-        match self.wall.as_ref().map(|wall| wall.placed.get(index)) {
-            Some(Some(tile)) => (tile.top, tile.bottom()),
-            Some(None) => (0.0, 0.0),
-            None if self.list_rows.is_some() => {
-                let left = (index / self.list_rows.unwrap_or(1).max(1)) as f32 * (self.column_w + TILE_GAP);
-                (left, left + self.column_w)
-            }
-            None => {
-                let top = (index / self.columns.max(1)) as f32 * self.pitch;
-                (top, top + self.pitch - TILE_GAP)
-            }
+        if let Some(wall) = &self.wall {
+            return wall.placed.get(index).map_or((0.0, 0.0), |tile| (tile.top, tile.bottom()));
         }
+        if let Some(rows) = self.list_rows {
+            let left = (self.slot_of(index) / rows.max(1)) as f32 * (self.column_w + TILE_GAP);
+            return (left, left + self.column_w);
+        }
+        let columns = self.columns.max(1);
+        let top = match self.section_of(index) {
+            Some((_, section)) => section.top + GROUP_H + ((index - section.first) / columns) as f32 * self.pitch,
+            None => (index / columns) as f32 * self.pitch,
+        };
+        (top, top + self.pitch - TILE_GAP)
     }
 
     /// How far from where what is laid out begins the tile at `index` begins, along the
-    /// way the window scrolls.
+    /// way the window scrolls. For the first entries of a group that is where the name
+    /// of the group begins: they are shown with it over them.
     pub fn start_of(&self, index: usize) -> f32 {
-        self.span(index).0
+        match self.section_of(index) {
+            Some((_, section)) if self.list_rows.is_none() && index - section.first < self.columns.max(1) => section.top,
+            _ => self.span(index).0,
+        }
     }
 
     /// The tile of the entry at `index`, in the window, at the given scroll.
     pub fn tile(&self, index: usize, scroll: f32) -> Rect {
+        let (start, end) = self.span(index);
         if let Some(rows) = self.list_rows.map(|rows| rows.max(1)) {
-            let (left, _) = self.span(index);
-            return Rect::new(
-                self.grid.x + left - scroll,
-                self.grid.y + (index % rows) as f32 * self.pitch,
-                self.column_w,
-                self.pitch - TILE_GAP,
-            );
+            let line = (self.slot_of(index) % rows) as f32;
+            return Rect::new(self.grid.x + start - scroll, self.grid.y + line * self.pitch, self.column_w, self.pitch - TILE_GAP);
         }
         let column = match &self.wall {
             Some(wall) => wall.placed.get(index).map_or(0, |tile| usize::from(tile.column)),
-            None => index % self.columns.max(1),
+            None => self.section_of(index).map_or(index, |(_, section)| index - section.first) % self.columns.max(1),
         };
-        let (top, bottom) = self.span(index);
         let x = self.grid.x + column as f32 * (self.column_w + TILE_GAP);
-        Rect::new(x, self.grid.y + top - scroll, self.column_w, bottom - top)
+        Rect::new(x, self.grid.y + start - scroll, self.column_w, end - start)
+    }
+
+    /// Where the name of a group stands, in the window, at the given scroll: across the
+    /// window over its entries, or in a list on a line of its own before them.
+    pub fn name_of(&self, section: &Section, scroll: f32) -> Rect {
+        match self.list_rows.map(|rows| rows.max(1)) {
+            Some(rows) => {
+                let left = (section.slot / rows) as f32 * (self.column_w + TILE_GAP);
+                let top = (section.slot % rows) as f32 * self.pitch;
+                Rect::new(self.grid.x + left - scroll, self.grid.y + top, self.column_w, self.pitch - TILE_GAP)
+            }
+            None => Rect::new(self.grid.x, self.grid.y + section.top - scroll, self.grid.w, GROUP_H),
+        }
     }
 
     /// The scroll nearest to `scroll` at which the entry at `index` is wholly in view,
     /// or as much of it as the window holds, from its top.
     pub fn scroll_showing(&self, index: usize, scroll: f32) -> f32 {
-        let (top, bottom) = self.span(index);
+        let (top, bottom) = (self.start_of(index), self.span(index).1);
         let page = if self.list_rows.is_some() { self.grid.w } else { self.grid.h };
         let wanted = if top < scroll { top } else { scroll.max(bottom - page).min(top) };
         wanted.clamp(0.0, self.scroll.max)
@@ -187,19 +246,21 @@ impl FlyoutLayout {
         if let Some(rows) = self.list_rows.map(|rows| rows.max(1)) {
             // Down a column and up it one name at a time; sideways a column at a time,
             // and a page is the columns in view.
+            let (slot, end) = (self.slot_of(at), self.slot_of(last));
             return match key {
                 Key::Up => at.saturating_sub(1),
                 Key::Down => (at + 1).min(last),
-                Key::Left if at >= rows => at - rows,
+                Key::Left if slot >= rows => self.entry_at(slot - rows, count),
                 // To the same line of the next column, or to the last name there is one.
-                Key::Right if at / rows < last / rows => (at + rows).min(last),
-                Key::PageUp => at.saturating_sub(rows * columns),
-                Key::PageDown => (at + rows * columns).min(last),
+                Key::Right if slot / rows < end / rows => self.entry_at((slot + rows).min(end), count),
+                Key::PageUp => self.entry_at(slot.saturating_sub(rows * columns), count),
+                Key::PageDown => self.entry_at((slot + rows * columns).min(end), count),
                 Key::Home => 0,
                 Key::End => last,
                 _ => at,
             };
         }
+        let down = matches!(key, Key::Down | Key::PageDown);
         match (key, &self.wall) {
             (Key::Left, _) => at.saturating_sub(1),
             (Key::Right, _) => (at + 1).min(last),
@@ -209,6 +270,9 @@ impl FlyoutLayout {
             (Key::Down, Some(wall)) => wall.below(at).unwrap_or(at),
             (Key::PageUp, Some(wall)) => wall.a_page_from(at, self.grid.h, false).unwrap_or(at),
             (Key::PageDown, Some(wall)) => wall.a_page_from(at, self.grid.h, true).unwrap_or(at).min(last),
+            // Rows that stand in groups are walked a row at a time, from group to group.
+            (Key::Up | Key::Down, None) if !self.sections.is_empty() => self.a_row_from(at, down),
+            (Key::PageUp | Key::PageDown, None) if !self.sections.is_empty() => (0..page_rows).fold(at, |at, _| self.a_row_from(at, down)),
             (Key::Up, None) if at >= columns => at - columns,
             (Key::Down, None) if at + columns <= last => at + columns,
             (Key::PageUp, None) => at.saturating_sub(page_rows * columns),
@@ -217,14 +281,83 @@ impl FlyoutLayout {
         }
     }
 
+    /// In rows that stand in groups: the entry over the one at `index`, or under it.
+    /// Past the first or the last row of a group it is in the group before or after,
+    /// in the same column, or in the last that row has.
+    fn a_row_from(&self, index: usize, down: bool) -> usize {
+        let columns = self.columns.max(1);
+        let Some((at, section)) = self.section_of(index) else { return index };
+        let (local, end) = (index - section.first, section.first + section.count - 1);
+        let column = local % columns;
+        if down {
+            if (local / columns + 1) * columns < section.count {
+                return (index + columns).min(end);
+            }
+            return self.sections.get(at + 1).map_or(index, |next| next.first + column.min(next.count.saturating_sub(1)));
+        }
+        if local >= columns {
+            return index - columns;
+        }
+        at.checked_sub(1).map(|before| &self.sections[before]).map_or(index, |before| {
+            let row = before.count.saturating_sub(1) / columns;
+            (before.first + row * columns + column).min(before.first + before.count.saturating_sub(1))
+        })
+    }
+
     /// The first entry that begins in view at `scroll`, of `count`.
     pub fn first_in_view(&self, scroll: f32, count: usize) -> usize {
+        let columns = self.columns.max(1);
         let first = match (&self.wall, self.list_rows) {
             (Some(wall), _) => wall.first_from(scroll).unwrap_or(0),
-            (None, Some(rows)) => ((scroll / (self.column_w + TILE_GAP).max(1.0)).ceil() as usize) * rows,
-            (None, None) => ((scroll / self.pitch.max(1.0)).ceil() as usize) * self.columns.max(1),
+            (None, Some(rows)) => self.entry_at(((scroll / (self.column_w + TILE_GAP).max(1.0)).ceil() as usize) * rows, count),
+            (None, None) if self.sections.is_empty() => ((scroll / self.pitch.max(1.0)).ceil() as usize) * columns,
+            (None, None) => {
+                let begins = |section: &Section| {
+                    let row = ((scroll - section.top - GROUP_H) / self.pitch.max(1.0)).ceil().max(0.0) as usize;
+                    (row * columns < section.count).then(|| section.first + row * columns)
+                };
+                self.sections.iter().find_map(begins).unwrap_or(0)
+            }
         };
         first.min(count.saturating_sub(1))
+    }
+
+    /// The entries that may show at `scroll`, of `count`, as runs of their places among
+    /// those on show: every entry that shows is in one, and few that do not. Not for a
+    /// wall of pictures, which names its own.
+    fn in_view(&self, scroll: f32, count: usize) -> Vec<Range<usize>> {
+        let columns = self.columns.max(1);
+        if let Some(rows) = self.list_rows.map(|rows| rows.max(1)) {
+            let stride = self.column_w + TILE_GAP;
+            let (from, to) =
+                ((scroll / stride).floor().max(0.0) as usize * rows, ((scroll + self.grid.w) / stride).ceil().max(0.0) as usize * rows);
+            if self.sections.is_empty() {
+                return std::iter::once(from.min(count)..to.min(count)).collect();
+            }
+            // Of every group, the entries whose places lie among those in view.
+            let within = |section: &Section| {
+                let begins = section.slot + 1;
+                let (a, b) = (from.max(begins), to.min(begins + section.count));
+                (a < b).then(|| section.first + a - begins..section.first + b - begins)
+            };
+            return self.sections.iter().filter_map(within).collect();
+        }
+        // The rows that show of a run of `rows` rows that begins `top` down.
+        let rows_in = |top: f32, rows: usize| {
+            let first = ((scroll - top) / self.pitch).floor().max(0.0) as usize;
+            let last = (((scroll + self.grid.h - top) / self.pitch).ceil().max(0.0) as usize).min(rows);
+            first.min(last)..last
+        };
+        if self.sections.is_empty() {
+            let rows = rows_in(0.0, rows_of(count, columns));
+            return std::iter::once((rows.start * columns).min(count)..(rows.end * columns).min(count)).collect();
+        }
+        let within = |section: &Section| {
+            let rows = rows_in(section.top + GROUP_H, rows_of(section.count, columns));
+            let (a, b) = ((rows.start * columns).min(section.count), (rows.end * columns).min(section.count));
+            (a < b).then(|| section.first + a..section.first + b)
+        };
+        self.sections.iter().filter_map(within).collect()
     }
 }
 
@@ -381,6 +514,87 @@ fn name_field(name: Rect, line: Rect) -> Rect {
     Rect::new(name.x - 6.0, line.y + ((line.h - height) / 2.0).round(), name.w + 6.0, height)
 }
 
+/// Where `groups` stand. In a wall of pictures the wall has put them; in rows and in
+/// lines one group follows another down the window; in a list the name of each takes a
+/// line among the names of its entries.
+fn sections(groups: &[Group], wall: Option<&Wall>, list_rows: Option<usize>, columns: usize, pitch: f32) -> Vec<Section> {
+    let (mut top, mut slot) = (0.0, 0);
+    let place = |(at, group): (usize, &Group)| {
+        let mut section = Section { first: group.first, count: group.count, top, slot };
+        match (wall, list_rows) {
+            (Some(wall), _) => section.top = wall.tops.get(at).copied().unwrap_or_default(),
+            (None, Some(rows)) => {
+                // A name is not left alone at the foot of a column, its entries at the
+                // head of the next: it goes over with them.
+                if rows > 1 && slot % rows == rows - 1 {
+                    section.slot += 1;
+                }
+                slot = section.slot + 1 + group.count;
+            }
+            (None, None) => top += GROUP_H + rows_of(group.count, columns) as f32 * pitch,
+        }
+        section
+    };
+    groups.iter().enumerate().map(place).collect()
+}
+
+/// What a group is called, in the language in use.
+fn group_title(key: &GroupKey, s: &AppState) -> String {
+    let (t, lang) = (s.t(), s.lang());
+    let unnamed = || "—".to_owned();
+    match key {
+        GroupKey::Folders => t.tab_folders.to_owned(),
+        GroupKey::Files => t.section_files.to_owned(),
+        GroupKey::Figures => "0–9".to_owned(),
+        GroupKey::Letter(letter) => letter.to_string(),
+        GroupKey::Signs => "#".to_owned(),
+        GroupKey::Month(year, month) => lang.month(*year, i64::from(*month)),
+        GroupKey::Kind(name) | GroupKey::Attributes(name) if !name.is_empty() => name.clone(),
+        GroupKey::Pixels(width, height) if *width > 0 && *height > 0 => format!("{width} × {height}"),
+        GroupKey::Undated | GroupKey::Kind(_) | GroupKey::Attributes(_) | GroupKey::Pixels(..) => unnamed(),
+        // A step of size is named by where it begins and where the next one does.
+        GroupKey::Size(step) => {
+            let begins = |at: usize| lang.size(SIZE_STEPS[at.min(SIZE_STEPS.len() - 1)]);
+            match usize::from(*step) {
+                0 => lang.size(0),
+                1 => format!("< {}", begins(1)),
+                step if step >= SIZE_STEPS.len() => format!("> {}", begins(step - 1)),
+                step => format!("{} – {}", begins(step - 1), begins(step)),
+            }
+        }
+    }
+}
+
+/// The names of the groups in view, each before its entries: what the group is called,
+/// how many entries it holds, and a rule out to the edge.
+fn group_names(b: &mut Builder, s: &AppState, open: &OpenFolder, l: &FlyoutLayout, scroll: f32, clip: usize) {
+    let pal = b.pal;
+    for (at, (section, group)) in l.sections.iter().zip(open.shown_groups()).enumerate() {
+        let rect = l.name_of(section, scroll);
+        if !rect.intersects(&l.grid) {
+            continue;
+        }
+        let key = Target::Deco(28_000 + (at % 2_000) as u16);
+        b.begin_group(&key, rect, Some(clip));
+        // The name belongs to what is under it: it is set low in the room it has.
+        let line = Rect::new(rect.x + 6.0, rect.y + (rect.h - GROUP.line() - 4.0).max(0.0).min(rect.h / 2.0), rect.w - 12.0, GROUP.line());
+        let (title, count) = (group_title(&group.key, s), group.count.to_string());
+        let count_w = b.width(&count, SMALL);
+        let title_w = b.width(&title, GROUP).min((line.w - count_w - 30.0).max(0.0));
+        b.part(
+            &key,
+            Rect { w: title_w, ..line },
+            Paint::Text { text: title, style: GROUP, color: pal.fg, align: HAlign::Start, wrap: false },
+        );
+        let counted = Rect::new(line.x + title_w + 8.0, line.y, count_w, line.h);
+        b.part(&key, counted, Paint::Text { text: count, style: SMALL, color: pal.fg2, align: HAlign::Start, wrap: false });
+        let rule =
+            Rect::new(counted.right() + 10.0, (line.y + line.h / 2.0).round(), (line.right() - counted.right() - 10.0).max(0.0), 1.0);
+        b.part(&key, rule, Paint::Fill { color: pal.line, radius: 0.0 });
+        b.end_group();
+    }
+}
+
 fn grid_height(count: usize, columns: usize, tile: f32) -> f32 {
     let rows = rows_of(count, columns) as f32;
     (rows * tile + (rows - 1.0).max(0.0) * TILE_GAP).max(0.0)
@@ -456,11 +670,17 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
 
     // A wall is laid from what is on show; while that is still on its way, from tiles
     // that stand in for it, so that the window has the room it will need.
+    let standing_in = loading || searching.is_some() || (kind.wall && wall_waits(s, open));
+    // The groups the entries stand in, once the entries are all there to be laid out.
+    // Groups that do not cover what is on show are not its groups, and are passed over.
+    let groups = if standing_in || in_panes { &[] } else { open.shown_groups() };
+    let groups = if groups.iter().map(|group| group.count).sum::<usize>() == count { groups } else { &[] };
     let wall = kind.wall.then(|| {
-        if loading || searching.is_some() || wall_waits(s, open) {
+        if standing_in {
             Wall::lay(STAND_INS.iter().copied().cycle().take(count.min(STAND_INS_MOST)), columns, column_w, TILE_GAP)
         } else {
-            Wall::lay(open.shown().iter().map(shape_of), columns, column_w, TILE_GAP)
+            let firsts: Vec<usize> = groups.iter().map(|group| group.first).collect();
+            Wall::lay_in_groups(open.shown().iter().map(shape_of), &firsts, GROUP_H, columns, column_w, TILE_GAP)
         }
     });
     // A table has the titles of its columns over it.
@@ -472,16 +692,20 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     // A list fills a column with as many names as the window may be tall, then the
     // next: few names make a short window, many make it scroll sideways.
     let pitch = kind.height + TILE_GAP;
-    let list_rows = kind.list.then(|| count.clamp(1, (((kind.max_h.min(room) + TILE_GAP) / pitch).floor() as usize).max(1)));
-    let content = match (&wall, list_rows) {
-        (Some(wall), _) => wall.height,
-        (None, Some(rows)) => grid_height(rows, 1, kind.height),
-        (None, None) => grid_height(count, columns, kind.height),
+    // The names of groups stand on lines of their own among the names of entries.
+    let list_rows =
+        kind.list.then(|| (count + groups.len()).clamp(1, (((kind.max_h.min(room) + TILE_GAP) / pitch).floor() as usize).max(1)));
+    let sections = sections(groups, wall.as_ref(), list_rows, columns, pitch);
+    let content = match (&wall, list_rows, sections.last()) {
+        (Some(wall), _, _) => wall.height,
+        (None, Some(rows), _) => grid_height(rows, 1, kind.height),
+        (None, None, Some(last)) => last.top + GROUP_H + grid_height(last.count, columns, kind.height),
+        (None, None, None) => grid_height(count, columns, kind.height),
     };
     // How far a list reaches to the right, all its columns counted.
     let across = list_rows.map(|rows| {
-        let all = count.div_ceil(rows).max(1) as f32;
-        all * (column_w + TILE_GAP) - TILE_GAP
+        let places = sections.last().map_or(count, |last| last.slot + 1 + last.count);
+        places.div_ceil(rows).max(1) as f32 * (column_w + TILE_GAP) - TILE_GAP
     });
     // Columns stand side by side, the last of them the directory the window is in. All
     // are as tall as the longest needs, within what a window may take.
@@ -527,6 +751,7 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
         },
         pitch,
         list_rows,
+        sections,
         wall,
         panes,
         dialog,
@@ -975,6 +1200,7 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
     let radius = MOSAIC_RADIUS;
     let near = wall.near(scroll, scroll + l.grid.h);
     let first = near.start;
+    group_names(b, s, open, l, scroll, clip);
 
     for index in near {
         let Some(entry) = entries.get(index) else { break };
@@ -1128,21 +1354,17 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
     let settled = carried.is_none() && open.ask.is_none() && open.rename.is_none() && s.takes_drops();
 
     let kind = tiling(s, open);
+    group_names(b, s, open, l, scroll, clip);
     // What shows: the rows of tiles between the top of the window and its bottom, or in
     // a list the columns between its sides.
-    let (stride, page, across) = match l.list_rows {
-        Some(rows) => (l.column_w + TILE_GAP, l.grid.w, rows),
-        None => (l.pitch, l.grid.h, l.columns),
-    };
-    let (first, last) = ((scroll / stride).floor() as usize, ((scroll + page) / stride).ceil() as usize);
-    let visible = (first * across).min(entries.len())..(last * across).min(entries.len());
-    for (index, entry) in entries.iter().enumerate().skip(visible.start).take(visible.len()) {
+    let shown = l.in_view(scroll, entries.len()).into_iter().flatten().filter_map(|index| Some((index, entries.get(index)?)));
+    for (nth, (index, entry)) in shown.enumerate() {
         let rect = l.tile(index, scroll);
         let target = Target::Item(entry.name.clone());
         let group = b.begin_group(&target, rect, Some(clip));
         // A directory just opened comes in one tile after another. What is scrolled into
         // view is simply there: it must keep up with the scroll bar.
-        group.enter = (scroll < 1.0).then(|| Enter::Rise { delay_ms: (index - visible.start).min(10) as u16 * 14 });
+        group.enter = (scroll < 1.0).then(|| Enter::Rise { delay_ms: nth.min(10) as u16 * 14 });
         group.fx = if open.dying.contains(&entry.name) {
             Some(Fx::Die)
         } else if open.rename.as_ref().is_some_and(|r| r.name == entry.name && r.error) {
@@ -1445,6 +1667,7 @@ mod tests {
             sizing: Default::default(),
             panes: Vec::new(),
             over_pane: None,
+            groups: Vec::new(),
             flash: None,
             search: None,
             expected: 0,
@@ -1481,6 +1704,81 @@ mod tests {
         s.behavior.view = ViewMode::List;
         let l = layout(&s, &MonoMeasure).expect("open");
         (s, l)
+    }
+
+    /// A folder of `counts` entries to a group, gathered by kind, in `view`.
+    fn gathered(counts: &[usize], view: ViewMode) -> (AppState, FlyoutLayout) {
+        let of = |group: usize, n: usize| Entry {
+            type_name: format!("Вид {group}").into(),
+            ..entry(&format!("g{group}-{n:02}.txt"), EntryKind::File)
+        };
+        let entries: Vec<Entry> = counts.iter().enumerate().flat_map(|(group, count)| (0..*count).map(move |n| of(group, n))).collect();
+        let mut s = state(entries, &[]);
+        (s.behavior.view, s.behavior.group) = (view, crate::config::GroupBy::Type);
+        let order = s.behavior.order();
+        let open = s.open.as_mut().expect("open");
+        open.groups = crate::model::group_entries(open.listing.entries(), order);
+        let l = layout(&s, &MonoMeasure).expect("open");
+        (s, l)
+    }
+
+    #[test]
+    fn groups_of_tiles_stand_one_under_another_each_under_its_name() {
+        let (s, l) = gathered(&[7, 2, 30], ViewMode::Icons);
+        let columns = l.columns;
+        assert!((3..7).contains(&columns), "{columns}");
+        let (first, second) = (l.sections[0].clone(), l.sections[1].clone());
+        assert_eq!((first.top, first.first, first.count), (0.0, 0, 7));
+        assert_eq!(second.top, GROUP_H + 7usize.div_ceil(columns) as f32 * l.pitch, "below the rows of the first");
+        assert_eq!(l.tile(0, 0.0).y, l.grid.y + GROUP_H);
+        assert_eq!((l.tile(7, 0.0).x, l.tile(7, 0.0).y), (l.grid.x, l.grid.y + second.top + GROUP_H), "a group begins a row of its own");
+        let scene = scene(&s);
+        assert!(scene.has_text("Вид 0") && scene.has_text("Вид 1") && scene.has_text("7") && scene.has_text("30"));
+        // Scrolled deep into the third group, neither the first group's name nor its tiles are built.
+        let mut deep = s.clone();
+        deep.open.as_mut().expect("open").scroll = l.sections[2].top + GROUP_H + 2.0 * l.pitch;
+        let scene = build(&deep, &MonoMeasure).expect("a folder window").scene;
+        assert!(!scene.has_text("Вид 0") && !scene.has_hit(&Target::Item("g0-00.txt".into())));
+        assert!(scene.has_hit(&Target::Item(format!("g2-{:02}.txt", 2 * columns))));
+        assert_eq!(l.first_in_view(l.sections[2].top + GROUP_H + 2.0 * l.pitch, 39), 9 + 2 * columns);
+        assert!(l.scroll.max > 0.0 && l.scroll.max < l.sections[2].top + GROUP_H + 30usize.div_ceil(columns) as f32 * l.pitch);
+    }
+
+    #[test]
+    fn in_a_list_the_name_of_a_group_takes_a_line_and_never_the_last_of_a_column() {
+        let (s, l) = gathered(&[3, 2], ViewMode::List);
+        assert_eq!(l.list_rows, Some(7), "five names and two names of groups");
+        assert_eq!((l.sections[0].slot, l.sections[1].slot), (0, 4));
+        assert_eq!(l.tile(0, 0.0).y, l.grid.y + l.pitch, "under the name of its group");
+        assert_eq!(l.tile(3, 0.0).y, l.grid.y + 5.0 * l.pitch);
+        assert!(scene(&s).has_text("Вид 1"));
+
+        // A column of twelve lines: the second group's name would be its last line, and goes over with its entries.
+        let (_, l) = gathered(&[10, 5, 40], ViewMode::List);
+        let rows = l.list_rows.expect("a list");
+        assert_eq!(rows, 12);
+        assert_eq!((l.sections[1].slot, l.sections[2].slot), (12, 18));
+        let name = l.name_of(&l.sections[1], 0.0);
+        assert_eq!((name.x, name.y), (l.grid.x + l.column_w + TILE_GAP, l.grid.y), "at the head of the second column");
+        assert_eq!(l.tile(10, 0.0).y, l.grid.y + l.pitch);
+        // The arrows cross the columns by places, and land on entries.
+        assert_eq!(l.step(0, 55, Key::Right), 10, "the first entry of the group whose name is beside it");
+        assert_eq!(l.step(12, 55, Key::Left), 2);
+        assert_eq!(l.step(9, 55, Key::Down), 10);
+        // Scrolled a column on, only the groups in view are named and built.
+        let runs = l.in_view(l.column_w + TILE_GAP, 55);
+        assert_eq!(runs.first().map(|run| run.start), Some(10));
+    }
+
+    #[test]
+    fn a_wall_in_groups_keeps_room_for_their_names() {
+        let (s, l) = gathered(&[5, 9], ViewMode::Mosaic);
+        let wall = l.wall.as_ref().expect("a wall");
+        assert_eq!(wall.tops.len(), 2);
+        assert_eq!(l.sections[1].top, wall.tops[1]);
+        assert!(l.tile(5, 0.0).y >= l.grid.y + wall.tops[1] + GROUP_H, "the second group's tiles are below its name");
+        assert!(scene(&s).has_text("Вид 1"));
+        assert_eq!(l.start_of(5), wall.tops[1]);
     }
 
     #[test]
@@ -1767,7 +2065,8 @@ mod search_tests {
             sizing: Default::default(),
             panes: Vec::new(),
             over_pane: None,
-            search: Some(Search { query: query.into(), typing: false, found, keep: 0 }),
+            groups: Vec::new(),
+            search: Some(Search { query: query.into(), typing: false, found, keep: 0, groups: Vec::new() }),
             expected: 0,
             cursor: None,
             pending_cursor: None,

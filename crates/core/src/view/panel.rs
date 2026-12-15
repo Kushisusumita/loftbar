@@ -691,6 +691,7 @@ mod tests {
             sizing: Default::default(),
             panes: Vec::new(),
             over_pane: None,
+            groups: Vec::new(),
             flash: None,
             search: None,
             expected: 0,
