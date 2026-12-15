@@ -180,7 +180,6 @@ pub const RU: Strings = Strings {
     found_none: "Ничего не найдено",
     view: "Вид",
     view_icons: "Значки",
-    view_large: "Крупные значки",
     view_details: "Таблица",
     view_list: "Список",
     view_mosaic: "Мозаика",

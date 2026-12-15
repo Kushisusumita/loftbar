@@ -7,6 +7,7 @@ use crate::config::{
     Accent, BarHeight, BarOpacity, Blur, FontSize, Gap, Hex, NameLimit, Radius, RevealDelay, Tint, WinOpacity, is_font_name,
 };
 use crate::config::{Align, Behavior, Config, IconChoice, IconColor, Look, MosaicColumns, Position, Shape, SortBy, Theme, ViewMode};
+use crate::config::{Density, ICON_STEP, IconSize};
 use crate::geom::{Point, Rect};
 use crate::i18n::fill;
 use crate::icons::Icon;
@@ -163,7 +164,7 @@ impl Cx<'_> {
                 }
             },
             Msg::Wheel { surface, delta } => self.wheel(surface, delta),
-            Msg::Zoom { surface: Surface::Flyout, closer } => self.zoom_wall(closer),
+            Msg::Zoom { surface: Surface::Flyout, closer } => self.zoom(closer),
             Msg::Zoom { .. } => {}
             Msg::Drag { target: Target::Range(key), fraction, .. } => self.set_range(key, fraction),
             Msg::Drag { target: Target::ScrollBar(surface), fraction, .. } => self.scroll_to(surface, fraction),
@@ -1661,29 +1662,55 @@ impl Cx<'_> {
         }
     }
 
-    /// Ctrl with the wheel over a wall of pictures: a column fewer brings the pictures
-    /// closer, a column more sets them further off. What was at the top stays there.
-    fn zoom_wall(&mut self, closer: bool) {
-        if self.s.behavior.view != ViewMode::Mosaic || self.s.open.is_none() {
+    /// Ctrl with the wheel over a folder window brings what it shows closer, or sets it
+    /// further off: a column fewer or more in the wall of pictures, larger or smaller
+    /// icons, lines further apart or closer together.
+    fn zoom(&mut self, closer: bool) {
+        if self.s.open.is_none() {
             return;
         }
-        let now = self.s.behavior.mosaic_columns;
-        let wanted = MosaicColumns::new(i64::from(now.get()) + if closer { -1 } else { 1 });
-        if wanted == now {
-            return;
+        let (b, by) = (&self.s.behavior, if closer { 1 } else { -1 });
+        match b.view {
+            ViewMode::Mosaic => {
+                let columns = MosaicColumns::new(i64::from(b.mosaic_columns.get()) - by);
+                self.resize_entries(|b| b.mosaic_columns = columns);
+            }
+            ViewMode::Icons => {
+                let size = IconSize::new(i64::from(b.icon_size.get()) + by * i64::from(ICON_STEP));
+                self.resize_entries(|b| b.icon_size = size);
+            }
+            ViewMode::List | ViewMode::Details | ViewMode::Columns => {
+                let at = Density::ALL.iter().position(|density| *density == b.density).unwrap_or(1) as i64;
+                let density = Density::ALL[(at + by).clamp(0, 2) as usize];
+                self.resize_entries(|b| b.density = density);
+            }
         }
+    }
+
+    /// Changes how large the entries of the folder window are drawn. What was at the
+    /// top of the window stays there.
+    fn resize_entries(&mut self, change: impl FnOnce(&mut Behavior)) {
+        let before = self.s.behavior.clone();
         let held = self.tile_at_the_top();
-        self.s.behavior.mosaic_columns = wanted;
+        change(&mut self.s.behavior);
+        if self.s.behavior == before {
+            return;
+        }
+        self.hold_at_the_top(held);
+        self.save();
+    }
+
+    /// Puts the tile the window was held by back where it was, now that what is shown
+    /// has changed its size, and keeps the scroll within what there is.
+    fn hold_at_the_top(&mut self, held: Option<(usize, f32)>) {
         if let Some((index, below_top)) = held
             && let Some(l) = view::flyout::layout(self.s, self.measure)
-            && let Some(tile) = l.wall.as_ref().and_then(|wall| wall.placed.get(index))
         {
-            let scroll = (tile.top - below_top).clamp(0.0, l.scroll.max);
+            let scroll = (l.start_of(index) - below_top).clamp(0.0, l.scroll.max);
             self.with_open(|open| open.scroll = scroll);
         }
         let info = view::flyout::scroll_info(self.s, self.measure);
         self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
-        self.save();
     }
 
     /// The wall of pictures needs the size of every picture in it. The sizes are read
@@ -1747,24 +1774,22 @@ impl Cx<'_> {
             }
         });
         self.shape_entries();
-        if let Some((index, below_top)) = held
-            && let Some(l) = view::flyout::layout(self.s, self.measure)
-            && let Some(tile) = l.wall.as_ref().and_then(|wall| wall.placed.get(index))
-        {
-            let scroll = (tile.top - below_top).clamp(0.0, l.scroll.max);
-            self.with_open(|open| open.scroll = scroll);
-        }
-        let info = view::flyout::scroll_info(self.s, self.measure);
-        self.with_open(|open| open.scroll = clamp_scroll(open.scroll, info));
+        self.hold_at_the_top(held);
     }
 
-    /// The tile a scrolled wall is held by while it changes: the first that begins in
-    /// view, and how far below the top of what shows it begins. A tile that begins above
-    /// and only reaches in would do worse: growing, it would push what is looked at down.
+    /// The tile a scrolled window is held by while what it shows changes: the first that
+    /// begins in view, and how far below the top of what shows it begins. A tile that
+    /// begins above and only reaches in would do worse: growing, it would push what is
+    /// looked at down.
     fn tile_at_the_top(&self) -> Option<(usize, f32)> {
         let open = self.s.open.as_ref().filter(|open| open.scroll > 0.0)?;
         let l = view::flyout::layout(self.s, self.measure)?;
-        let (wall, scroll) = (l.wall.as_ref()?, open.scroll.clamp(0.0, l.scroll.max));
+        let scroll = open.scroll.clamp(0.0, l.scroll.max);
+        let Some(wall) = l.wall.as_ref() else {
+            // In rows and in lines the first that begins in view is told by counting.
+            let index = l.first_in_view(scroll, open.shown().len());
+            return Some((index, l.start_of(index) - scroll));
+        };
         let begins_in_view = wall.first_from(scroll).filter(|at| wall.placed[*at].top < scroll + l.grid.h);
         let index = begins_in_view.or_else(|| wall.near(scroll, scroll + 1.0).find(|at| wall.placed[*at].bottom() > scroll))?;
         Some((index, wall.placed[index].top - scroll))

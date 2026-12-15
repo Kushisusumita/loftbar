@@ -25,7 +25,10 @@ const TILE_GAP: f32 = 4.0;
 const PICKED: f32 = 0.3;
 /// How much of an entry that Windows hides is left to see.
 const HIDDEN: f32 = 0.55;
+/// A tile of the smallest icons, and what a tile of any size has around its picture:
+/// the room over it, and the name and the room under it.
 const TILE_H: f32 = 74.0;
+const TILE_AROUND: f32 = 34.0;
 /// What a search found says, on a line more, where it lies.
 const FOUND_TILE_H: f32 = 90.0;
 const GRID_MAX_H: f32 = 386.0;
@@ -40,15 +43,16 @@ const STATUS_H: f32 = 18.0;
 const STATUS_GAP: f32 = 6.0;
 const BOTTOM_PAD: f32 = 10.0;
 const DIALOG_W: f32 = 330.0;
-/// Side of the box an icon from File Explorer is drawn in.
+/// In the smallest tile: the side of the box an icon from File Explorer is drawn in,
+/// of the icon the program draws for a folder, and of a picture of a picture.
 const FILE_ICON: f32 = 32.0;
-/// Side of the box a picture of a picture is drawn in.
+const FOLDER_GLYPH: f32 = 28.0;
 const THUMBNAIL: f32 = 40.0;
-/// In the view with large tiles: the tile, and the picture a picture shows of itself.
-const LARGE_TILE_H: f32 = 134.0;
-const LARGE_PICTURE: f32 = 100.0;
-/// In a table: a line, the titles over the lines, and the least the window is wide.
-const LINE_H: f32 = 28.0;
+/// The most a grid of tiles larger than the smallest may take of the window's height.
+const GRID_MAX_H_LARGE: f32 = 412.0;
+/// The largest tiles the window of a usual width has room for.
+const WIDE_ICONS: f32 = 100.0;
+/// In a table: the titles over the lines, and the least the window is wide.
 const TITLES_H: f32 = 28.0;
 const DETAILS_WIDTH: f32 = 660.0;
 /// The path ends this far before the buttons of the header.
@@ -136,6 +140,12 @@ impl FlyoutLayout {
                 (top, top + self.pitch - TILE_GAP)
             }
         }
+    }
+
+    /// How far from where what is laid out begins the tile at `index` begins, along the
+    /// way the window scrolls.
+    pub fn start_of(&self, index: usize) -> f32 {
+        self.span(index).0
     }
 
     /// The tile of the entry at `index`, in the window, at the given scroll.
@@ -277,35 +287,31 @@ fn shape_of(entry: &Entry) -> u16 {
 fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
     // What a search found says under its name where it lies.
     let found = if open.searched() { FOUND_TILE_H - TILE_H } else { 0.0 };
+    let (line, small) = (s.behavior.density.line(), s.behavior.density.icon());
     match s.behavior.view {
-        ViewMode::Icons => Tiling {
-            min_column: MIN_COLUMN,
-            height: TILE_H + found,
-            icon: FILE_ICON,
-            glyph: 28.0,
-            picture: THUMBNAIL,
-            max_h: GRID_MAX_H,
-            lines: false,
-            wall: false,
-            list: false,
-        },
-        ViewMode::Large => Tiling {
-            min_column: 132.0,
-            height: LARGE_TILE_H + found,
-            icon: 64.0,
-            glyph: 52.0,
-            picture: LARGE_PICTURE,
-            max_h: 412.0,
-            lines: false,
-            wall: false,
-            list: false,
-        },
+        // Everything in a tile grows with the room it keeps for a picture: the tile
+        // itself, the icon of a file, the icon drawn for a folder.
+        ViewMode::Icons => {
+            let side = s.behavior.icon_size.as_f32();
+            let grown = side - THUMBNAIL;
+            Tiling {
+                min_column: (side + 32.0).max(MIN_COLUMN),
+                height: side + TILE_AROUND + found,
+                icon: (FILE_ICON + grown * 8.0 / 15.0).round(),
+                glyph: (FOLDER_GLYPH + grown * 0.4).round(),
+                picture: side,
+                max_h: if grown > 0.0 { GRID_MAX_H_LARGE } else { GRID_MAX_H },
+                lines: false,
+                wall: false,
+                list: false,
+            }
+        }
         ViewMode::List if !open.searched() => Tiling {
             min_column: LIST_COLUMN,
-            height: LINE_H,
-            icon: 20.0,
-            glyph: 18.0,
-            picture: 20.0,
+            height: line,
+            icon: small,
+            glyph: small - 2.0,
+            picture: small,
             max_h: GRID_MAX_H,
             lines: false,
             wall: false,
@@ -316,10 +322,10 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
         // table has room to say which.
         ViewMode::Details | ViewMode::Columns | ViewMode::List => Tiling {
             min_column: 0.0,
-            height: LINE_H,
-            icon: 20.0,
-            glyph: 18.0,
-            picture: 20.0,
+            height: line,
+            icon: small,
+            glyph: small - 2.0,
+            picture: small,
             max_h: GRID_MAX_H,
             lines: true,
             wall: false,
@@ -358,6 +364,13 @@ fn columns(x: f32, y: f32, w: f32, h: f32) -> Columns {
     let modified = Rect::new(kind.x - 8.0 - 124.0, y, 124.0, h);
     let name = Rect::new(x + 36.0, y, (modified.x - 10.0 - x - 36.0).max(40.0), h);
     Columns { name, modified, kind, size }
+}
+
+/// The field a name is retyped in, in a line: over the name, and tall enough to type
+/// in however close the lines stand.
+fn name_field(name: Rect, line: Rect) -> Rect {
+    let height = (line.h - 4.0).max(22.0);
+    Rect::new(name.x - 6.0, line.y + ((line.h - height) / 2.0).round(), name.w + 6.0, height)
 }
 
 fn grid_height(count: usize, columns: usize, tile: f32) -> f32 {
@@ -399,8 +412,9 @@ pub fn layout(s: &AppState, measure: &dyn TextMeasure) -> Option<FlyoutLayout> {
     let in_panes = s.behavior.view == ViewMode::Columns && !open.searched();
     // Large tiles and a table need room whatever the folder holds.
     let min_w = match s.behavior.view {
-        ViewMode::Icons if count <= WIDE_FROM => MIN_WIDTH,
-        ViewMode::Icons | ViewMode::Large => WIDE_MIN_WIDTH,
+        ViewMode::Icons if kind.picture <= THUMBNAIL && count <= WIDE_FROM => MIN_WIDTH,
+        ViewMode::Icons if kind.picture <= WIDE_ICONS => WIDE_MIN_WIDTH,
+        ViewMode::Icons => MOSAIC_WIDTH,
         ViewMode::Details | ViewMode::List => DETAILS_WIDTH,
         ViewMode::Mosaic => MOSAIC_WIDTH,
         ViewMode::Columns if in_panes => COLUMNS_WIDTH,
@@ -1160,14 +1174,14 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         let (glyph, caption, field, align) = match &cells {
             Some(at) => {
                 let glyph = Rect::new(rect.x + 8.0, rect.y + ((rect.h - side) / 2.0).round(), side, side);
-                (glyph, at.name, Rect::new(at.name.x - 6.0, rect.y + 2.0, at.name.w + 6.0, rect.h - 4.0), HAlign::Start)
+                (glyph, at.name, name_field(at.name, rect), HAlign::Start)
             }
             // A line of a list: the icon, then the name as far as the button that opens
             // the entry's menu.
             None if kind.list => {
                 let glyph = Rect::new(rect.x + 8.0, rect.y + ((rect.h - side) / 2.0).round(), side, side);
                 let name = Rect::new(rect.x + 36.0, rect.y, (rect.w - 36.0 - 28.0).max(20.0), rect.h);
-                (glyph, name, Rect::new(name.x - 6.0, rect.y + 2.0, name.w + 6.0, rect.h - 4.0), HAlign::Start)
+                (glyph, name, name_field(name, rect), HAlign::Start)
             }
             None => {
                 // The picture is kept clear of the tile's top edge, so that an upright
@@ -1268,7 +1282,9 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
             // The "more" button shows while the tile is hovered and counts as part of it.
             let more = Target::ItemMore(entry.name.clone());
             let spot = if kind.lines || kind.list {
-                Rect::new(rect.right() - 27.0, rect.y + (rect.h - 24.0) / 2.0, 24.0, 24.0)
+                // In lines that stand close together the button is no taller than its line.
+                let side = rect.h.min(24.0);
+                Rect::new(rect.right() - 3.0 - side, rect.y + (rect.h - side) / 2.0, side, side)
             } else {
                 Rect::new(rect.right() - 26.0, rect.y + 2.0, 24.0, 24.0)
             };

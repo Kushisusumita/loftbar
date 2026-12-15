@@ -12,7 +12,7 @@ use crate::model::{clean_title, title_from_path};
 
 /// The shape of the settings file this version writes. A file from an older shape is
 /// brought up to date when it is read.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// Files from before the number was written down.
 fn first_schema() -> u32 {
@@ -80,6 +80,13 @@ pub type RevealDelay = Ranged<0, 200>;
 pub type NameLimit = Ranged<6, 60>;
 /// How many columns the wall of pictures has: the fewer, the larger its tiles.
 pub type MosaicColumns = Ranged<2, 8>;
+/// In the view in icons: the side of the room a tile keeps for the picture of what is
+/// in a file. Everything else in the tile grows with it.
+pub type IconSize = Ranged<40, 160>;
+/// How far apart the sizes of icons are that the wheel and the slider go between.
+pub const ICON_STEP: u8 = 12;
+/// The size of what earlier versions offered as a view of its own, the large icons.
+const LARGE_ICONS: i64 = 100;
 /// How large the interface is written, in per cent of its usual size. The rows and
 /// tiles keep their height, so the range is what they have room for.
 pub type FontSize = Ranged<80, 130>;
@@ -168,27 +175,64 @@ pub enum Align {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewMode {
-    /// Small tiles: an icon with the name under it.
+    /// Tiles: an icon, or a picture of what is in the file, with the name under it.
+    /// How large they are is the user's to say. Settings written before that was so
+    /// call the largest of the two sizes there were a view of its own, `large`.
     #[default]
+    #[serde(alias = "large")]
     Icons,
-    /// Large tiles: pictures and videos show a picture of themselves one can look at.
-    Large,
-    /// One entry to a line, with when it was changed, its kind and its size.
-    Details,
     /// Names with small icons, running down a column and on into the next, as File
     /// Explorer's list does: the most names in the least room.
     List,
-    /// Pictures laid as a wall: columns of one width, every picture as tall as its own
-    /// proportions make it, each put where the wall is lowest.
-    Mosaic,
+    /// One entry to a line, with when it was changed, its kind and its size.
+    Details,
     /// Columns side by side, as in the Finder of a Mac: each folder on the way down
     /// has a column of its own, with what is in it in the column to its right.
     Columns,
+    /// Pictures laid as a wall: columns of one width, every picture as tall as its own
+    /// proportions make it, each put where the wall is lowest.
+    Mosaic,
 }
 
 impl ViewMode {
-    pub const ALL: [ViewMode; 6] =
-        [ViewMode::Icons, ViewMode::Large, ViewMode::Details, ViewMode::List, ViewMode::Mosaic, ViewMode::Columns];
+    pub const ALL: [ViewMode; 5] = [ViewMode::Icons, ViewMode::List, ViewMode::Details, ViewMode::Columns, ViewMode::Mosaic];
+
+    /// One entry to a line: a list, a table, the columns.
+    pub fn in_lines(self) -> bool {
+        matches!(self, ViewMode::List | ViewMode::Details | ViewMode::Columns)
+    }
+}
+
+/// How close the lines of a list, of a table and of the columns stand to one another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl Density {
+    pub const ALL: [Density; 3] = [Density::Compact, Density::Standard, Density::Comfortable];
+
+    /// How tall a line stands.
+    pub fn line(self) -> f32 {
+        match self {
+            Density::Compact => 20.0,
+            Density::Standard => 28.0,
+            Density::Comfortable => 36.0,
+        }
+    }
+
+    /// The side of the icon a line begins with.
+    pub fn icon(self) -> f32 {
+        match self {
+            Density::Compact => 16.0,
+            Density::Standard => 20.0,
+            Density::Comfortable => 24.0,
+        }
+    }
 }
 
 /// What the entries of a folder window are ordered by. Folders always come first.
@@ -389,6 +433,10 @@ pub struct Behavior {
     pub counts: bool,
     /// How folder windows show their entries.
     pub view: ViewMode,
+    /// How large the tiles of the view in icons are.
+    pub icon_size: IconSize,
+    /// How close the lines of the views in lines stand.
+    pub density: Density,
     /// The folder window has a button that changes how it shows its entries.
     pub view_button: bool,
     /// The folder window has a button that starts a search.
@@ -455,6 +503,8 @@ impl Default for Behavior {
             gear: true,
             counts: true,
             view: ViewMode::default(),
+            icon_size: IconSize::new(i64::from(IconSize::MIN)),
+            density: Density::default(),
             view_button: true,
             search_button: true,
             sort_button: true,
@@ -574,10 +624,14 @@ impl Config {
             look.google_fonts = true;
         }
         look.google_fonts &= look.google_font.is_some();
-        if config.schema < SCHEMA {
+        if config.schema < 2 {
             config.forget_icons_nobody_chose();
-            config.schema = SCHEMA;
         }
+        // Large icons were a view of their own; they are the icons at a larger size now.
+        if config.schema < 3 && chose_large_icons(text) {
+            config.behavior.icon_size = IconSize::new(LARGE_ICONS);
+        }
+        config.schema = config.schema.max(SCHEMA);
         Ok(config)
     }
 
@@ -599,9 +653,29 @@ impl Config {
     }
 }
 
+/// Whether settings written by an earlier version name the large icons as the view.
+fn chose_large_icons(text: &str) -> bool {
+    let view = |file: toml::Table| file.get("behavior")?.get("view")?.as_str().map(|view| view == "large");
+    toml::from_str(text).ok().and_then(view).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_icons_of_an_earlier_version_are_icons_of_that_size() {
+        let old = Config::from_toml("schema = 2\n[behavior]\nview = \"large\"").expect("settings of 0.1.7");
+        assert_eq!((old.behavior.view, old.behavior.icon_size.get(), old.schema), (ViewMode::Icons, 100, SCHEMA));
+        let small = Config::from_toml("schema = 2\n[behavior]\nview = \"icons\"").expect("settings of 0.1.7");
+        assert_eq!((small.behavior.view, small.behavior.icon_size.get()), (ViewMode::Icons, 40));
+        // What is written now says the size outright, and is read back as it was written.
+        let mut cfg = Config::default();
+        (cfg.behavior.icon_size, cfg.behavior.density) = (IconSize::new(76), Density::Compact);
+        let back = Config::from_toml(&cfg.to_toml()).expect("read back");
+        assert_eq!((back.behavior.icon_size.get(), back.behavior.density), (76, Density::Compact));
+        assert!(!cfg.to_toml().contains("large"));
+    }
 
     #[test]
     fn fonts_are_kept_by_name_and_a_name_that_cannot_be_one_is_dropped() {

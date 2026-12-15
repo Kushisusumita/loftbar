@@ -399,7 +399,6 @@ pub struct Strings {
     pub found_none: &'static str,
     pub view: &'static str,
     pub view_icons: &'static str,
-    pub view_large: &'static str,
     pub view_details: &'static str,
     pub view_list: &'static str,
     pub view_mosaic: &'static str,

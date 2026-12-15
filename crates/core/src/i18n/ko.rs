@@ -180,7 +180,6 @@ pub const KO: Strings = Strings {
     found_none: "찾은 항목 없음",
     view: "보기",
     view_icons: "아이콘",
-    view_large: "큰 아이콘",
     view_details: "자세히",
     view_list: "목록",
     view_mosaic: "모자이크",

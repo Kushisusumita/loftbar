@@ -180,7 +180,6 @@ pub const ZH: Strings = Strings {
     found_none: "未找到任何内容",
     view: "查看",
     view_icons: "图标",
-    view_large: "大图标",
     view_details: "详细信息",
     view_list: "列表",
     view_mosaic: "瀑布流",

@@ -25,7 +25,7 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::error::Result;
 use crate::gfx::{Gfx, TextRun};
-use crate::shell::MAX_THUMBNAIL;
+use crate::shell::{MAX_ICON, MAX_THUMBNAIL};
 
 /// The curves of the design, as CSS writes them.
 #[derive(Clone, Copy)]
@@ -246,6 +246,13 @@ impl Renderer {
     /// that is to be `fetch` DIPs on its longer side: no more than the shell is asked for.
     fn picture_px(&self, fetch: f32) -> u32 {
         (self.px(fetch) as u32).clamp(8, MAX_THUMBNAIL)
+    }
+
+    /// The side, in pixels, an icon is fetched at for a box of `size`: the box's own,
+    /// and no more than the shell is asked for. The largest icons on a dense screen are
+    /// drawn from the largest there is.
+    fn icon_px(size: Vector2) -> u32 {
+        (size.x as u32).min(MAX_ICON)
     }
 
     fn size_px(&self, size: Size) -> Vector2 {
@@ -571,7 +578,7 @@ impl Renderer {
         let home = Vector3::new(self.px(node.rect.x) - self.px(group.rect.x), self.px(node.rect.y) - self.px(group.rect.y), 0.0);
         let opacity = self.resting_opacity(node);
         let icon_ready = match &node.paint {
-            Paint::FileIcon { path, thumb, .. } => gfx.has_file_icon(path, self.size_px(node.rect.size()).x as u32, *thumb),
+            Paint::FileIcon { path, thumb, .. } => gfx.has_file_icon(path, Self::icon_px(self.size_px(node.rect.size())), *thumb),
             Paint::Picture { path, fetch, .. } => {
                 let px = self.picture_px(*fetch);
                 gfx.has_file_picture(path, px) || gfx.lacks_file_picture(path, px)
@@ -741,7 +748,7 @@ impl Renderer {
                 Ok(visual.cast()?)
             }
             Paint::Icon { icon, color: ink, stroke } => self.icon(gfx, *icon, *ink, *stroke, size),
-            Paint::FileIcon { path, fallback, color: ink, thumb } => match gfx.file_icon(path, size.x as u32, *thumb) {
+            Paint::FileIcon { path, fallback, color: ink, thumb } => match gfx.file_icon(path, Self::icon_px(size), *thumb) {
                 Some(brush) => {
                     let sprite = c.CreateSpriteVisual()?;
                     sprite.SetSize(size)?;
@@ -749,7 +756,9 @@ impl Renderer {
                     Ok(sprite.cast()?)
                 }
                 // A picture on its way: a soft square holds its place.
-                None if *thumb && !gfx.lacks_file_icon(path, size.x as u32) => Ok(self.rounded_fill(c, ink.alpha(0.16), 5.0, size)?.0),
+                None if *thumb && !gfx.lacks_file_icon(path, Self::icon_px(size)) => {
+                    Ok(self.rounded_fill(c, ink.alpha(0.16), 5.0, size)?.0)
+                }
                 // Not fetched yet, or the file has none: the icon of its kind stands in,
                 // drawn a little smaller, as the stroke icons are everywhere else.
                 None => {

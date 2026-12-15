@@ -326,7 +326,7 @@ fn view_menu(s: &AppState) -> Vec<MenuItem> {
     let t = s.t();
     let named = |view: ViewMode| match view {
         ViewMode::Icons => (t.view_icons, Icon::Grid),
-        ViewMode::Large => (t.view_large, Icon::Img),
+
         ViewMode::Details => (t.view_details, Icon::Rows),
         ViewMode::List => (t.view_list, Icon::List),
         ViewMode::Mosaic => (t.view_mosaic, Icon::Mosaic),
