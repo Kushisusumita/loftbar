@@ -186,6 +186,7 @@ pub const ZH: Strings = Strings {
     show_extensions: "显示文件扩展名",
     search: "搜索",
     searching: "正在搜索…",
+    search_in: "在“{}”中搜索",
     pin_search: "将此搜索固定到面板",
     found_none: "未找到任何内容",
     view: "查看",

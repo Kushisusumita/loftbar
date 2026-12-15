@@ -186,6 +186,7 @@ pub const KO: Strings = Strings {
     show_extensions: "파일 확장명 표시",
     search: "검색",
     searching: "검색 중…",
+    search_in: "“{}”에서 검색",
     pin_search: "이 검색을 패널에 고정",
     found_none: "찾은 항목 없음",
     view: "보기",

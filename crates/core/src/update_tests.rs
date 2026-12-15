@@ -4573,3 +4573,73 @@ fn a_kept_search_is_not_its_directory_and_cannot_delete_it() {
     assert!(app.s.folder(kept).is_none() && app.s.folder(WORK).is_some());
     assert!(!app.effects.iter().any(|effect| matches!(effect, Effect::Fs(FsRequest::Recycle { .. }))));
 }
+
+// ── How a search looks while it is typed ────────────────────────────────────────
+
+#[test]
+fn what_was_found_stays_on_show_paler_until_the_new_words_are_answered() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("от".into())));
+    // Nothing was found yet: stand-ins hold the room of what was on show, and no words are needed.
+    let waiting = flyout_scene(&app);
+    assert!(waiting.nodes.iter().any(|node| node.pulse) && !waiting.has_text("Ищем…"), "a skeleton, not a line of words");
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "от".into(), entries: vec![file("Отчёт.docx"), file("Архив\\отпуск.txt")]
+    });
+    let pale = |app: &App, name: &str| {
+        let target = Target::Item(name.into());
+        flyout_scene(app).nodes.iter().filter(|n| n.key.target == target && matches!(n.paint, Paint::Text { .. })).all(|n| n.opacity < 1.0)
+    };
+    assert!(!pale(&app, "Отчёт.docx") && !flyout_scene(&app).nodes.iter().any(|node| node.pulse));
+
+    // Another letter: what was found for the words before is still there, paler, and the line under it says why.
+    app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    assert_eq!(app.open().shown().len(), 2, "nothing blinks away while one types");
+    assert!(app.open().awaits_an_answer() && pale(&app, "Отчёт.docx") && flyout_scene(&app).has_text("Ищем…"));
+    app.send(Msg::Found { dir: "C:\\Работа".into(), query: "отч".into(), entries: vec![file("Отчёт.docx")] });
+    assert_eq!(app.open().shown().len(), 1);
+    assert!(!app.open().awaits_an_answer() && !pale(&app, "Отчёт.docx"));
+    // With no words left it is the folder again, and nothing of the search is kept to flash up later.
+    app.send(Msg::Edit(EditMsg::Changed(String::new())));
+    assert_eq!(app.open().shown().len(), 3);
+    app.send(Msg::Edit(EditMsg::Changed("б".into())));
+    assert_eq!(app.open().shown().len(), 0, "what was found for other words long ago is not shown for these");
+}
+
+#[test]
+fn the_search_is_typed_into_one_field_that_holds_everything_of_the_search() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    let scene = flyout_scene(&app);
+    let slot = scene.edit.clone().expect("the field the words are typed in");
+    assert!(slot.bare && slot.hint == "Поиск в «Работа»", "it stands inside the field drawn for it, and says what it is for");
+    let field =
+        scene.nodes.iter().find(|n| n.key.target == Target::SearchButton && matches!(n.paint, Paint::Fill { .. })).expect("the field").rect;
+    let inside = |rect: Rect| rect.x >= field.x && rect.right() <= field.right() && rect.y >= field.y && rect.bottom() <= field.bottom();
+    assert!(inside(slot.rect) && inside(scene.hit_rect(&Target::SearchClear)), "the words and the cross are in it");
+    assert!(!scene.has_hit(&Target::SearchPin), "nothing to keep yet");
+    let accent = app.s.palette().accent_fill;
+    let lit = |scene: &crate::scene::Scene| {
+        scene
+            .nodes
+            .iter()
+            .any(|n| n.key.target == Target::SearchButton && matches!(n.paint, Paint::Stroke { color, .. } if color == accent))
+    };
+    assert!(lit(&scene), "lit round its edge while it has the keyboard");
+
+    app.send(Msg::Edit(EditMsg::Changed("отч".into())));
+    let scene = flyout_scene(&app);
+    assert!(
+        inside(scene.hit_rect(&Target::SearchPin))
+            && scene.hit_rect(&Target::SearchPin).right() <= scene.hit_rect(&Target::SearchClear).x + 0.5
+    );
+    // The keyboard gone, the words stay in the field, which is no longer lit; a click on them goes back to typing.
+    app.send(Msg::Edit(EditMsg::Blur));
+    let scene = flyout_scene(&app);
+    assert!(scene.edit.is_none() && scene.has_text("отч") && !lit(&scene) && scene.has_hit(&Target::SearchButton));
+    app.click(Target::SearchButton);
+    assert!(flyout_scene(&app).edit.is_some());
+}

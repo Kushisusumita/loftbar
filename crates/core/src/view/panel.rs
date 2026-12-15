@@ -6,7 +6,7 @@ use crate::geom::Rect;
 use crate::i18n::Lang;
 use crate::icons::Icon;
 use crate::model::{Folder, TabId};
-use crate::scene::{Builder, DropInto, EditSlot, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure, TextStyle, Weight};
+use crate::scene::{Builder, DropInto, Enter, HAlign, HoverKind, Paint, SMALL, ScrollInfo, TextMeasure, TextStyle, Weight};
 use crate::state::{AppState, Surface};
 use crate::target::Target;
 use crate::view::{Frame, Slot};
@@ -405,18 +405,7 @@ fn tab(b: &mut Builder, s: &AppState, l: &PanelLayout, folder: &Folder, rect: Re
         b.part(&target, glyph, folder_glyph(s, folder, pal.icon));
         let field_w = (rect.right() - TAB_PAD - name.x).max(RENAME_FIELD - 16.0);
         let field = Rect::new(name.x - 8.0, rect.y + ((rect.h - 28.0) / 2.0).round(), field_w + 8.0, 28.0);
-        let slot = EditSlot {
-            rect: field,
-            text: rename.value.clone(),
-            style: l.text,
-            centered: false,
-            fg: pal.fg,
-            bg: pal.field(),
-            border: pal.accent_fill,
-            select: pal.accent_fill,
-            on_select: pal.on_accent,
-        };
-        b.set_edit(slot);
+        b.typing_field(field, &rename.value, l.text, false, pal.accent_fill);
         b.end_group();
         return;
     }

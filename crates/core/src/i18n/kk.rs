@@ -186,6 +186,7 @@ pub const KK: Strings = Strings {
     show_extensions: "Файл атауларының кеңейтімдерін көрсету",
     search: "Іздеу",
     searching: "Ізделуде…",
+    search_in: "«{}» ішінен іздеу",
     pin_search: "Іздеуді панельге бекіту",
     found_none: "Ештеңе табылмады",
     view: "Көрініс",

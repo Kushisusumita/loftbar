@@ -29,6 +29,8 @@ const PICKED: f32 = 0.3;
 const HIDDEN: f32 = 0.55;
 /// How much is left to see of an entry that was cut and waits to be pasted elsewhere.
 const CUT: f32 = 0.5;
+/// And of what a search found for the words before, while the new ones are looked for.
+const STALE: f32 = 0.45;
 /// A tile of the smallest icons, and what a tile of any size has around its picture:
 /// the room over it, and the name and the room under it.
 const TILE_H: f32 = 74.0;
@@ -65,6 +67,8 @@ const DETAILS_WIDTH: f32 = 660.0;
 const CRUMB_END: f32 = 8.0;
 /// Of the name of the folder one is in, this much is kept in view whatever the path.
 const CURRENT_MIN: f32 = 96.0;
+/// How tall the field stands that a search is typed into.
+const SEARCH_FIELD: f32 = 32.0;
 /// The side of the button after the path that copies it.
 const COPY_PATH: f32 = 26.0;
 /// How far below the top of its tile a picture begins.
@@ -806,7 +810,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     b.set_generation(open.generation);
 
     let t = s.t();
-    header(&mut b, open, folder, w, &s.behavior);
+    header(&mut b, open, folder, w, &s.behavior, t);
     let kind = tiling(s, open);
     if kind.lines && l.grid.y > PAD + HEADER + HEADER_GAP {
         titles(&mut b, s, &l);
@@ -814,7 +818,7 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     // The entries themselves: in rows, in lines, or as a wall of pictures, which waits
     // behind its stand-ins until the pictures at its top have told their sizes.
     let tiles = |b: &mut Builder| match &l.wall {
-        Some(_) if wall_waits(s, open) => skeleton(b, open, &l, kind),
+        Some(_) if wall_waits(s, open) => skeleton(b, &l, kind, open.expected),
         Some(wall) => mosaic(b, s, open, folder, &l, wall),
         None => grid(b, s, open, folder, &l),
     };
@@ -823,12 +827,15 @@ pub fn build(s: &AppState, measure: &dyn TextMeasure) -> Option<Frame> {
     }
     match (&open.search, &open.listing) {
         _ if !l.panes.is_empty() => {}
-        (Some(search), _) if open.searched() && search.found.is_none() => note(&mut b, &l, t.searching),
+        // Nothing found yet: stand-ins hold the room what was on show had, and with
+        // nothing to go by, words say what is going on.
+        (Some(search), _) if open.searched() && search.found.is_none() && search.keep == 0 => note(&mut b, &l, t.searching),
+        (Some(search), _) if open.searched() && search.found.is_none() => skeleton(&mut b, &l, kind, search.keep),
         (Some(_), _) if open.searched() && open.shown().is_empty() => note(&mut b, &l, t.found_none),
         (Some(_), _) if open.searched() => tiles(&mut b),
         (_, Listing::Ready(entries)) if entries.is_empty() => note(&mut b, &l, t.folder_empty),
         (_, Listing::Failed(failure)) => note(&mut b, &l, &failure.text(t)),
-        (_, Listing::Loading) => skeleton(&mut b, open, &l, kind),
+        (_, Listing::Loading) => skeleton(&mut b, &l, kind, open.expected),
         (_, Listing::Ready(_)) => tiles(&mut b),
     }
     status(&mut b, s, open, &l);
@@ -847,7 +854,7 @@ fn icon_button(b: &mut Builder, target: Target, rect: Rect, icon: Icon, stroke: 
     b.lifting_icon(&target, rect.inset((rect.w - 18.0) / 2.0, (rect.h - 18.0) / 2.0), icon, fg, stroke);
 }
 
-fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wanted: &Behavior) {
+fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wanted: &Behavior, t: &Strings) {
     let pal = b.pal;
     let row = Rect::new(PAD, PAD, width - 2.0 * PAD, HEADER);
     let mut left = row.x;
@@ -864,39 +871,58 @@ fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wante
     }
 
     if let Some(search) = &open.search {
-        // Searching: the words looked for stand where the path stood.
-        let glass = Rect::new(left, row.y, 36.0, 36.0);
-        b.part(&Target::SearchButton, glass.inset(9.0, 9.0), Paint::Icon { icon: Icon::Search, color: pal.accent, stroke: 1.8 });
-        let clear = Rect::new(right - 32.0, row.y + 2.0, 32.0, 32.0);
-        icon_button(b, Target::SearchClear, clear, Icon::Close, 1.8);
+        // Searching: where the path stood stands one field, with everything that
+        // belongs to the search inside it: the glass, the words, the way to keep the
+        // search on the panel, and the cross that puts it away.
+        let typing = search.typing && open.rename.is_none();
+        let field = Rect::new(left, row.y + 2.0, (right - 4.0 - left).max(120.0), SEARCH_FIELD);
+        // The field is a shallow well in the glass of the window, as the other controls
+        // are: the letters typed into it stand on the glass itself.
+        b.part(&Target::SearchButton, field, Paint::Fill { color: pal.well, radius: pal.control_radius });
+        // Lit round its edge while it has the keyboard.
+        let (edge, thick) = if typing { (pal.accent_fill, 1.5) } else { (pal.line, 1.0) };
+        b.part(&Target::SearchButton, field, Paint::Stroke { color: edge, radius: pal.control_radius, width: thick });
+        let glass = Rect::new(field.x + 9.0, field.y + ((field.h - 16.0) / 2.0).round(), 16.0, 16.0);
+        let ink = if typing { pal.accent } else { pal.fg2 };
+        b.part(&Target::SearchButton, glass, Paint::Icon { icon: Icon::Search, color: ink, stroke: 1.9 });
+
+        let inside = |x: f32| Rect::new(x, field.y + 2.0, SEARCH_FIELD - 4.0, SEARCH_FIELD - 4.0);
+        let clear = inside(field.right() - SEARCH_FIELD + 2.0);
         // Words that are being looked for can be kept on the panel, unless this is
         // the very search the panel keeps and the window was opened from.
         let kept = folder.query.as_deref().is_some_and(|kept| kept == search.query.trim()) && open.rel.is_empty();
-        let pin = Rect::new(clear.x - 34.0, clear.y, 32.0, 32.0);
-        let before = if open.searched() && !kept {
-            icon_button(b, Target::SearchPin, pin, Icon::Bookmark, 1.7);
-            pin.x
-        } else {
-            clear.x
-        };
-        let field = Rect::new(glass.right() + 2.0, row.y + 4.0, (before - 6.0 - glass.right() - 2.0).max(60.0), 28.0);
-        if search.typing && open.rename.is_none() {
+        let pin = inside(clear.x - clear.w);
+        let words_end = if open.searched() && !kept { pin.x } else { clear.x };
+        let words = Rect::new(glass.right() + 3.0, field.y + 2.0, (words_end - 2.0 - glass.right() - 3.0).max(40.0), field.h - 4.0);
+        let hint = fill(t.search_in, &[&folder.title]);
+        if typing {
             let slot = EditSlot {
-                rect: field,
+                rect: words,
                 text: search.query.clone(),
                 style: BODY,
                 centered: false,
                 fg: pal.fg,
-                bg: pal.field(),
-                border: pal.accent_fill,
+                // No ground is drawn for it; this is what its quieter words are mixed towards.
+                bg: pal.tint,
+                border: pal.tint,
                 select: pal.accent_fill,
                 on_select: pal.on_accent,
+                bare: true,
+                hint,
             };
             b.set_edit(slot);
         } else {
-            b.button(&Target::SearchButton, field, pal.control_radius, false, None);
-            b.label(&Target::SearchButton, field.inset(8.0, 0.0), &search.query, BODY, pal.fg, HAlign::Start);
+            // A click on the words goes back to typing them.
+            b.hit(Target::SearchButton, Rect { w: words_end - field.x, ..field }, None);
+            let (said, colour) = if search.query.is_empty() { (hint.as_str(), pal.fg3) } else { (search.query.as_str(), pal.fg) };
+            b.label(&Target::SearchButton, words.inset(8.0, 0.0), said, BODY, colour, HAlign::Start);
         }
+        if open.searched() && !kept {
+            b.button(&Target::SearchPin, pin, pal.control_radius, false, None);
+            b.lifting_icon(&Target::SearchPin, pin.inset(6.0, 6.0), Icon::Bookmark, pal.fg2, 1.7);
+        }
+        b.button(&Target::SearchClear, clear, pal.control_radius, false, None);
+        b.lifting_icon(&Target::SearchClear, clear.inset(6.0, 6.0), Icon::Close, pal.fg2, 1.8);
         return;
     }
     if wanted.search_button {
@@ -970,6 +996,7 @@ fn status(b: &mut Builder, s: &AppState, open: &OpenFolder, l: &FlyoutLayout) {
     let found = open.search.as_ref().filter(|_| open.searched()).and_then(|search| search.found.as_ref());
     let (text, color) = match (&open.listing, refused, found) {
         (_, true, _) => (format!("{} \\ / : * ? \" < > |", s.t().bad_name), pal.danger),
+        _ if open.awaits_an_answer() => (s.t().searching.to_owned(), pal.fg2),
         _ if !open.selected.is_empty() => (fill(s.t().selected_count, &[&open.selected.len().to_string()]), pal.fg),
         (_, _, Some(found)) => (s.lang().objects(found.len()), pal.fg2),
         (Listing::Ready(_), _, _) if !open.searched() => (s.lang().objects(open.total), pal.fg2),
@@ -1008,9 +1035,10 @@ fn titles(b: &mut Builder, s: &AppState, l: &FlyoutLayout) {
     }
 }
 
-/// Stand-ins for the entries of a directory that is still being read. They come in
-/// late, so a directory that is read at once never shows them.
-fn skeleton(b: &mut Builder, open: &OpenFolder, l: &FlyoutLayout, kind: Tiling) {
+/// Stand-ins for the entries of a directory that is still being read, or for what a
+/// search has not found yet: as many as `expected`, of those that fit. They come in
+/// late, so what is read or found at once never shows them.
+fn skeleton(b: &mut Builder, l: &FlyoutLayout, kind: Tiling, expected: usize) {
     let pal = b.pal;
     let clip = b.clip(l.grid);
     if let Some(wall) = &l.wall {
@@ -1026,7 +1054,7 @@ fn skeleton(b: &mut Builder, open: &OpenFolder, l: &FlyoutLayout, kind: Tiling) 
         return;
     }
     let in_view = l.list_rows.unwrap_or_else(|| ((l.grid.h + TILE_GAP) / l.pitch).ceil() as usize) * l.columns;
-    let shown = in_view.min(open.expected);
+    let shown = in_view.min(expected);
     for index in 0..shown {
         let rect = l.tile(index, 0.0);
         let key = Target::Deco(30_000 + index as u16);
@@ -1156,17 +1184,7 @@ fn panes(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &
                 b.part(&target, rect, Paint::Fill { color: pal.well, radius: 6.0 });
                 b.part(&target, glyph, picture);
                 let border = if rename.error { pal.danger } else { pal.accent_fill };
-                b.set_edit(EditSlot {
-                    rect: Rect::new(caption.x - 6.0, rect.y + 2.0, rect.w - 36.0, rect.h - 4.0),
-                    text: rename.value.clone(),
-                    style: SMALL,
-                    centered: false,
-                    fg: pal.fg,
-                    bg: pal.field(),
-                    border,
-                    select: pal.accent_fill,
-                    on_select: pal.on_accent,
-                });
+                b.typing_field(Rect::new(caption.x - 6.0, rect.y + 2.0, rect.w - 36.0, rect.h - 4.0), &rename.value, SMALL, false, border);
                 b.end_group();
                 continue;
             }
@@ -1255,7 +1273,8 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
         // What Windows hides is shown paler, as File Explorer shows it.
         let fade = if enabled { 1.0 } else { 0.4 }
             * if entry.is_hidden() { HIDDEN } else { 1.0 }
-            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 };
+            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 }
+            * if open.awaits_an_answer() { STALE } else { 1.0 };
         let path = dir.join(&entry.name);
         let icon = s.icon_of(&dir, entry, folder.icon);
         let renamed = open.rename.as_ref().filter(|r| r.name == entry.name);
@@ -1308,6 +1327,8 @@ fn mosaic(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: 
                 border,
                 select: pal.accent_fill,
                 on_select: pal.on_accent,
+                bare: false,
+                hint: String::new(),
             });
             b.end_group();
             continue;
@@ -1463,17 +1484,7 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
             b.part(&target, rect, Paint::Fill { color: pal.well, radius: 6.0 });
             b.part(&target, glyph, picture);
             let border = if rename.error { pal.danger } else { pal.accent_fill };
-            b.set_edit(EditSlot {
-                rect: field,
-                text: rename.value.clone(),
-                style: SMALL,
-                centered: !(kind.lines || kind.list),
-                fg: pal.fg,
-                bg: pal.field(),
-                border,
-                select: pal.accent_fill,
-                on_select: pal.on_accent,
-            });
+            b.typing_field(field, &rename.value, SMALL, !(kind.lines || kind.list), border);
             b.end_group();
             continue;
         }
@@ -1484,7 +1495,8 @@ fn grid(b: &mut Builder, s: &AppState, open: &OpenFolder, folder: &Folder, l: &F
         // What Windows hides is shown paler, as File Explorer shows it.
         let fade = if enabled { 1.0 } else { 0.4 }
             * if entry.is_hidden() { HIDDEN } else { 1.0 }
-            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 };
+            * if s.is_cut(&dir, &entry.name) { CUT } else { 1.0 }
+            * if open.awaits_an_answer() { STALE } else { 1.0 };
         if open.selected.contains(&entry.name) {
             // Picked out: the accent lies under it, whatever the pointer does.
             b.part(&target, rect, Paint::Fill { color: pal.accent_fill.alpha(PICKED), radius: pal.tile_radius });
@@ -2110,7 +2122,7 @@ mod search_tests {
             panes: Vec::new(),
             over_pane: None,
             groups: Vec::new(),
-            search: Some(Search { query: query.into(), typing: false, found, keep: 0, groups: Vec::new() }),
+            search: Some(Search { query: query.into(), typing: false, found, keep: 0, groups: Vec::new(), pending: false }),
             expected: 0,
             cursor: None,
             pending_cursor: None,

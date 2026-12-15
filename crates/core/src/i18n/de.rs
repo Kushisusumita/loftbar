@@ -186,6 +186,7 @@ pub const DE: Strings = Strings {
     show_extensions: "Dateinamenerweiterungen anzeigen",
     search: "Suchen",
     searching: "Suche läuft…",
+    search_in: "In „{}“ suchen",
     pin_search: "Diese Suche an die Leiste heften",
     found_none: "Nichts gefunden",
     view: "Ansicht",

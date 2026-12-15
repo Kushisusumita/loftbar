@@ -186,6 +186,7 @@ pub const EN: Strings = Strings {
     show_extensions: "Show file name extensions",
     search: "Search",
     searching: "Searching…",
+    search_in: "Search in {}",
     pin_search: "Keep this search on the panel",
     found_none: "Nothing found",
     view: "View",
