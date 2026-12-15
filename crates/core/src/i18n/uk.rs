@@ -180,7 +180,6 @@ pub const UK: Strings = Strings {
     found_none: "Нічого не знайдено",
     view: "Вигляд",
     view_icons: "Значки",
-    view_large: "Великі значки",
     view_details: "Таблиця",
     view_list: "Список",
     view_mosaic: "Мозаїка",

@@ -423,7 +423,7 @@ fn recycle_to(path: &Path) -> Result<PathBuf> {
 }
 
 /// Largest icon side asked of the shell, in pixels.
-const MAX_ICON: u32 = 256;
+pub const MAX_ICON: u32 = 256;
 /// Largest side of a whole picture of what is in a file: a tile of the wall of pictures
 /// is filled by one, and a long strip has to be fetched large for its short side to
 /// reach across the tile.

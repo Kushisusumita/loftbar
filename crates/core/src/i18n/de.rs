@@ -180,7 +180,6 @@ pub const DE: Strings = Strings {
     found_none: "Nichts gefunden",
     view: "Ansicht",
     view_icons: "Symbole",
-    view_large: "Große Symbole",
     view_details: "Details",
     view_list: "Liste",
     view_mosaic: "Mosaik",

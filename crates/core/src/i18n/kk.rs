@@ -180,7 +180,6 @@ pub const KK: Strings = Strings {
     found_none: "Ештеңе табылмады",
     view: "Көрініс",
     view_icons: "Белгішелер",
-    view_large: "Ірі белгішелер",
     view_details: "Кесте",
     view_list: "Тізім",
     view_mosaic: "Мозаика",

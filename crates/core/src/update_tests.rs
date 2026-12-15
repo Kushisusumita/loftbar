@@ -2,7 +2,7 @@
 //! and effects out.
 
 use super::*;
-use crate::config::{Config, FolderConfig, ViewMode};
+use crate::config::{Config, Density, FolderConfig, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind};
@@ -2051,11 +2051,11 @@ fn a_folder_window_shows_its_entries_as_icons_large_or_as_a_table_and_remembers_
     let scene = |app: &App| view::flyout::build(&app.s, &MonoMeasure).expect("a folder window").scene;
     let small = scene(&app).hit_rect(&Target::Item("а.txt".into()));
 
-    app.click(Target::ViewButton);
-    app.pick("Крупные значки");
+    // Ctrl with the wheel makes the icons larger, a step at a time.
+    (0..5).for_each(|_| drop(app.send(Msg::Zoom { surface: Surface::Flyout, closer: true })));
     let large = scene(&app).hit_rect(&Target::Item("а.txt".into()));
     assert!(large.h > small.h + 40.0 && large.w > small.w, "{small:?} {large:?}");
-    assert_eq!(app.s.config().behavior.view, ViewMode::Large);
+    assert_eq!((app.s.config().behavior.view, app.s.config().behavior.icon_size.get()), (ViewMode::Icons, 100));
 
     app.click(Target::ViewButton);
     app.pick("Таблица");
@@ -3562,16 +3562,16 @@ fn what_is_at_the_top_of_a_wall_stays_in_view_when_its_pictures_change_size() {
 }
 
 #[test]
-fn the_wheel_with_ctrl_changes_nothing_where_there_is_no_wall() {
+fn the_wheel_with_ctrl_changes_the_wall_only_while_the_wall_is_on_show() {
     let mut app = App::new();
     app.open_wall(pictures(60));
     app.send(Msg::Zoom { surface: Surface::Flyout, closer: true });
-    assert_eq!(app.s.behavior.mosaic_columns.get(), 5);
-    assert!(!app.saved());
+    assert_eq!(app.s.behavior.mosaic_columns.get(), 5, "in icons it is the icons that grow");
     let mut app = App::mosaic();
     app.open_wall(pictures(60));
     app.send(Msg::Zoom { surface: Surface::Panel, closer: true });
     assert_eq!(app.s.behavior.mosaic_columns.get(), 5, "nor over the panel");
+    assert!(!app.saved());
 }
 
 #[test]
@@ -3897,4 +3897,58 @@ fn the_list_is_chosen_like_any_view_and_the_wheel_and_the_keys_turn_it_sideways(
     // The bar under the columns is dragged from end to end.
     app.send(Msg::Drag { target: Target::ScrollBar(Surface::Flyout), fraction: 1.0, spot: Point::new(1.0, 0.5) });
     assert_eq!(app.open().scroll, l.scroll.max);
+}
+
+// ── How large things are drawn ──────────────────────────────────────────────────
+
+fn zoom(app: &mut App, closer: bool) -> Vec<Effect> {
+    app.send(Msg::Zoom { surface: Surface::Flyout, closer })
+}
+
+#[test]
+fn ctrl_with_the_wheel_makes_icons_larger_and_smaller_within_what_a_tile_may_be() {
+    let mut app = App::new();
+    app.open_with(WORK, (0..200).map(|n| file(&format!("f{n:03}.txt"))).collect());
+    assert_eq!(zoom(&mut app, false), vec![], "they are as small as they get");
+    assert_eq!(zoom(&mut app, true), vec![Effect::SaveConfig]);
+    assert_eq!(app.s.behavior.icon_size.get(), 52);
+    (0..20).for_each(|_| drop(zoom(&mut app, true)));
+    assert_eq!(app.s.behavior.icon_size.get(), 160, "and no larger than this");
+    // The window grows wider for the largest, so that more than two stand side by side.
+    let l = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    assert!(l.columns >= 3 && l.column_w >= 192.0, "{} columns of {}", l.columns, l.column_w);
+}
+
+#[test]
+fn what_was_at_the_top_of_a_scrolled_window_stays_there_when_the_icons_change_size() {
+    let mut app = App::new();
+    app.open_with(WORK, (0..200).map(|n| file(&format!("f{n:03}.txt"))).collect());
+    let before = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    app.send(Msg::Wheel { surface: Surface::Flyout, delta: 10.0 * before.pitch });
+    let held = before.first_in_view(app.open().scroll, 200);
+    zoom(&mut app, true);
+    let after = view::flyout::layout(&app.s, &MonoMeasure).expect("open");
+    let tile = after.tile(held, app.open().scroll);
+    assert!((tile.y - after.grid.y).abs() < after.pitch, "the row it is in is the one at the top: {tile:?}");
+    assert!(tile.y >= after.grid.y - 0.5);
+}
+
+#[test]
+fn in_lines_the_wheel_with_ctrl_sets_them_closer_or_further_apart() {
+    let mut app = App::new();
+    app.s.behavior.view = ViewMode::Details;
+    app.open_with(WORK, (0..40).map(|n| file(&format!("f{n:02}.txt"))).collect());
+    let line = |app: &App| view::flyout::layout(&app.s, &MonoMeasure).expect("open").pitch;
+    let usual = line(&app);
+    zoom(&mut app, false);
+    assert_eq!(app.s.behavior.density, Density::Compact);
+    assert!(line(&app) < usual);
+    assert_eq!(zoom(&mut app, false), vec![], "no closer than that");
+    zoom(&mut app, true);
+    zoom(&mut app, true);
+    assert_eq!(app.s.behavior.density, Density::Comfortable);
+    assert!(line(&app) > usual && app.saved());
+    // The list and the columns stand by the same setting.
+    app.s.behavior.view = ViewMode::List;
+    assert_eq!(line(&app), Density::Comfortable.line() + 4.0);
 }
