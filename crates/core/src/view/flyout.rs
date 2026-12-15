@@ -869,7 +869,17 @@ fn header(b: &mut Builder, open: &OpenFolder, folder: &Folder, width: f32, wante
         b.part(&Target::SearchButton, glass.inset(9.0, 9.0), Paint::Icon { icon: Icon::Search, color: pal.accent, stroke: 1.8 });
         let clear = Rect::new(right - 32.0, row.y + 2.0, 32.0, 32.0);
         icon_button(b, Target::SearchClear, clear, Icon::Close, 1.8);
-        let field = Rect::new(glass.right() + 2.0, row.y + 4.0, (clear.x - 6.0 - glass.right() - 2.0).max(60.0), 28.0);
+        // Words that are being looked for can be kept on the panel, unless this is
+        // the very search the panel keeps and the window was opened from.
+        let kept = folder.query.as_deref().is_some_and(|kept| kept == search.query.trim()) && open.rel.is_empty();
+        let pin = Rect::new(clear.x - 34.0, clear.y, 32.0, 32.0);
+        let before = if open.searched() && !kept {
+            icon_button(b, Target::SearchPin, pin, Icon::Bookmark, 1.7);
+            pin.x
+        } else {
+            clear.x
+        };
+        let field = Rect::new(glass.right() + 2.0, row.y + 4.0, (before - 6.0 - glass.right() - 2.0).max(60.0), 28.0);
         if search.typing && open.rename.is_none() {
             let slot = EditSlot {
                 rect: field,
@@ -1673,6 +1683,7 @@ mod tests {
                 pinned: true,
                 id: None,
                 picture: None,
+                query: None,
             })
             .collect();
         let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
@@ -2049,6 +2060,7 @@ mod tests {
                 pinned: true,
                 id: None,
                 picture: None,
+                query: None,
             })
             .collect();
         let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
@@ -2070,10 +2082,15 @@ mod search_tests {
     use crate::state::Search;
 
     fn searching(query: &str, found: Option<Vec<Entry>>) -> AppState {
-        let folders =
-            vec![FolderConfig {
-                path: "C:\\Работа".into(), title: "Работа".into(), icon: None, pinned: true, id: None, picture: None
-            }];
+        let folders = vec![FolderConfig {
+            path: "C:\\Работа".into(),
+            title: "Работа".into(),
+            icon: None,
+            pinned: true,
+            id: None,
+            picture: None,
+            query: None,
+        }];
         let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
         let tab = TabId(0);
         let inside = vec![Entry { name: "Заметки.txt".into(), ..Entry::default() }];

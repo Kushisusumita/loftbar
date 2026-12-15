@@ -123,7 +123,7 @@ fn starter_folders(t: &Strings) -> Vec<FolderConfig> {
                 KnownFolder::Pictures => t.pictures,
                 KnownFolder::Videos => t.videos,
             };
-            FolderConfig { path, title: title.to_owned(), icon: None, pinned: true, id: None, picture: None }
+            FolderConfig { path, title: title.to_owned(), icon: None, pinned: true, id: None, picture: None, query: None }
         })
         .collect()
 }
@@ -1011,6 +1011,7 @@ mod tests {
             pinned: true,
             id: None,
             picture: None,
+            query: None,
         }];
         tmp.file("config.toml", &saved.to_toml());
         assert_eq!(load_config(&paths(&tmp), ru()), saved);

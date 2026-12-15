@@ -61,6 +61,9 @@ pub struct Folder {
     pub own_icon: bool,
     /// A picture of the user's own, worn instead of the icon: the name it is kept under.
     pub picture: Option<String>,
+    /// A search kept on the panel: the folder opens searched for these words, below its
+    /// directory at any depth. None for a folder that opens as itself.
+    pub query: Option<String>,
     /// Unpinned folders are remembered but not shown on the panel.
     pub pinned: bool,
     /// Number of entries, once the directory has been read.
@@ -76,12 +79,14 @@ pub const MAX_FOLDERS: usize = 64;
 pub const MAX_TITLE_CHARS: usize = 64;
 
 /// Builds the folder list from configuration, dropping what cannot be shown: relative
-/// paths, repeats of a directory already listed, and anything past the limit.
+/// paths, repeats of a directory already listed, and anything past the limit. A search
+/// kept of a directory is not a repeat of the directory, nor of another search of it.
 pub fn folders_from_config(entries: &[FolderConfig]) -> Vec<Folder> {
     let mut seen = Vec::new();
     let mut folders = Vec::new();
     for entry in entries {
-        let identity = entry.path.to_string_lossy().to_lowercase();
+        let query = entry.query.as_deref().and_then(clean_title);
+        let identity = format!("{}\n{}", entry.path.to_string_lossy().to_lowercase(), query.as_deref().unwrap_or_default().to_lowercase());
         if !entry.path.is_absolute() || seen.contains(&identity) || folders.len() == MAX_FOLDERS {
             continue;
         }
@@ -92,6 +97,7 @@ pub fn folders_from_config(entries: &[FolderConfig]) -> Vec<Folder> {
             icon: entry.icon.unwrap_or_else(|| Icon::for_folder_name(&title)),
             own_icon: entry.icon.is_some(),
             picture: entry.picture.clone().filter(|name| is_picture_name(name)),
+            query,
             path: entry.path.clone(),
             title,
             pinned: entry.pinned,
@@ -111,6 +117,7 @@ pub fn folders_to_config(folders: &[Folder]) -> Vec<FolderConfig> {
         pinned: f.pinned,
         id: f.dir_id.map(DirId::to_text),
         picture: f.picture.clone(),
+        query: f.query.clone(),
     };
     folders.iter().map(entry).collect()
 }
@@ -481,7 +488,7 @@ mod tests {
     use super::*;
 
     fn cfg(path: &str, title: &str) -> FolderConfig {
-        FolderConfig { path: path.into(), title: title.into(), icon: None, pinned: true, id: None, picture: None }
+        FolderConfig { path: path.into(), title: title.into(), icon: None, pinned: true, id: None, picture: None, query: None }
     }
 
     fn file(name: &str) -> Entry {
@@ -625,6 +632,22 @@ mod tests {
             vec![sized("wide.png", (200, 100)), sized("tall.png", (100, 200)), sized("small.png", (16, 16)), file("notes.txt")];
         sort_entries(&mut entries, Order::by(SortBy::Dimensions, true));
         assert_eq!(names(&entries), ["wide.png", "tall.png", "small.png", "notes.txt"]);
+    }
+
+    #[test]
+    fn a_search_kept_of_a_directory_is_listed_beside_the_directory_itself() {
+        let kept = |query: &str| FolderConfig { query: Some(query.into()), ..cfg("D:\\Work", "отчёты") };
+        let folders = folders_from_config(&[
+            cfg("D:\\Work", "Работа"),
+            kept("отчёт"),
+            kept("Отчёт"),
+            kept("смета"),
+            kept(" \t"),
+            cfg("d:\\work", "again"),
+        ]);
+        let listed: Vec<_> = folders.iter().map(|f| f.query.as_deref()).collect();
+        assert_eq!(listed, [None, Some("отчёт"), Some("смета")], "a repeat of a search is dropped, and one of no words is the directory");
+        assert_eq!(folders_from_config(&folders_to_config(&folders)), folders, "and comes back from the settings as it went");
     }
 
     #[test]

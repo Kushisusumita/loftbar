@@ -85,7 +85,8 @@ impl PanelLayout {
 }
 
 fn count_label(folder: &Folder, lang: Lang) -> Option<String> {
-    folder.count.map(|n| lang.objects(n))
+    // What a kept search will find is not known before it is opened.
+    folder.count.filter(|_| folder.query.is_none()).map(|n| lang.objects(n))
 }
 
 /// The folder's name as the panel writes it: whole, or cut to the length the user
@@ -529,6 +530,7 @@ mod tests {
                     pinned: true,
                     id: None,
                     picture: None,
+                    query: None,
                 })
                 .collect(),
             ..Config::default()

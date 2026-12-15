@@ -720,6 +720,7 @@ mod tests {
                 pinned: n != 2,
                 id: None,
                 picture: None,
+                query: None,
             })
             .collect();
         let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
@@ -862,6 +863,7 @@ mod tests {
             pinned: true,
             id: None,
             picture: None,
+            query: None,
         });
         let mut s = AppState::new(Config { folders: folders.collect(), ..Config::default() }, Size::new(1440.0, 420.0), Lang::Ru);
         s.settings = Some(SettingsTab::Folders);
