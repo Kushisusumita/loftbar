@@ -135,10 +135,15 @@ mod tests {
 
     /// A folder open on a picture, a text, a program and a folder, with a look at one of them.
     fn looking_at(name: &str, shows: Shows) -> AppState {
-        let folders =
-            vec![FolderConfig {
-                path: "C:\\Работа".into(), title: "Работа".into(), icon: None, pinned: true, id: None, picture: None
-            }];
+        let folders = vec![FolderConfig {
+            path: "C:\\Работа".into(),
+            title: "Работа".into(),
+            icon: None,
+            pinned: true,
+            id: None,
+            picture: None,
+            query: None,
+        }];
         let mut s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
         let file = |name: &str| Entry { name: name.into(), size: 2048, ..Entry::default() };
         let entries = vec![

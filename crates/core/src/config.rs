@@ -700,6 +700,11 @@ pub struct FolderConfig {
     /// under in the `icons` folder beside this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<String>,
+    /// Words the folder is searched for whenever it is opened: a search kept on the
+    /// panel. The same directory can be on the panel once plainly and once for every
+    /// search kept of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 fn pinned_by_default() -> bool {
@@ -966,9 +971,15 @@ mod tests {
         cfg.behavior.auto_update = true;
         cfg.folders = vec![
             FolderConfig {
-                path: "C:\\Games".into(), title: "Игры".into(), icon: Some(Icon::Pad), pinned: true, id: None, picture: None
+                path: "C:\\Games".into(),
+                title: "Игры".into(),
+                icon: Some(Icon::Pad),
+                pinned: true,
+                id: None,
+                picture: None,
+                query: None,
             },
-            FolderConfig { path: "D:\\Work".into(), title: String::new(), icon: None, pinned: false, id: None, picture: None },
+            FolderConfig { path: "D:\\Work".into(), title: String::new(), icon: None, pinned: false, id: None, picture: None, query: None },
         ];
         cfg.icons = vec![IconChoice { path: "C:\\Games\\Arcade".into(), icon: Icon::Star, picture: None }];
         assert_eq!(Config::from_toml(&cfg.to_toml()), Ok(cfg));

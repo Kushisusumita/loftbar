@@ -366,6 +366,7 @@ impl Cx<'_> {
                     .map(|entry| note(entry.leaf().to_owned(), s.known_of(entry)))
             }
             Target::SearchClear => hint(t.close),
+            Target::SearchPin => hint(t.pin_search),
             Target::IconReset => hint(t.icon_reset),
             Target::PictureDelete(_) => hint(t.picture_delete),
             Target::Button(ButtonKey::FontReset) => hint(t.font_reset),
@@ -539,7 +540,7 @@ impl Cx<'_> {
         // not on the search itself.
         let idle =
             self.s.open.as_ref().and_then(|o| o.search.as_ref()).is_some_and(|search| !search.typing && search.query.trim().is_empty());
-        if idle && !matches!(p.target, Target::SearchButton | Target::SearchClear) {
+        if idle && !matches!(p.target, Target::SearchButton | Target::SearchClear | Target::SearchPin) {
             self.end_search();
         }
         match p.target {
@@ -556,6 +557,7 @@ impl Cx<'_> {
             Target::NewFolder => self.new_folder(),
             Target::SearchButton => self.start_search(),
             Target::SearchClear => self.end_search(),
+            Target::SearchPin => self.pin_search(),
             Target::SortButton => self.open_menu(MenuKind::Sort, Anchor::Under(p.rect)),
             Target::ViewButton => self.open_menu(MenuKind::View, Anchor::Under(p.rect)),
             // The title of a column orders by it; the one already ordered by turns round.
@@ -1263,7 +1265,7 @@ impl Cx<'_> {
 
     fn open_tab(&mut self, id: TabId) {
         let Some(folder) = self.s.folder(id).filter(|f| f.pinned && !f.missing) else { return };
-        let (dir, expected) = (folder.path.clone(), folder.count.unwrap_or(0));
+        let (dir, expected, kept) = (folder.path.clone(), folder.count.unwrap_or(0), folder.query.clone());
         self.quiet();
         self.s.generation += 1;
         self.s.open = Some(OpenFolder {
@@ -1291,7 +1293,14 @@ impl Cx<'_> {
         });
         self.s.last_tab = Some(id);
         self.reveal_tab(id);
-        self.out.push(Effect::ListDir(dir));
+        self.out.push(Effect::ListDir(dir.clone()));
+        // A search kept on the panel opens searched: the words stand in the field, and
+        // what they find is on its way.
+        if let Some(query) = kept {
+            self.with_open(|open| open.search = Some(Search { query: query.clone(), ..Search::default() }));
+            self.out.push(Effect::PrepareSearch(dir.clone()));
+            self.out.push(Effect::Search { dir, query });
+        }
     }
 
     /// Scrolls the strip just far enough to bring the whole tab into view.
@@ -1385,8 +1394,45 @@ impl Cx<'_> {
         self.keep();
     }
 
+    /// Keeps the search on show on the panel: a folder of its own that opens searched
+    /// for the same words below the same directory.
+    fn pin_search(&mut self) {
+        let (Some(dir), Some(open)) = (self.s.open_dir(), &self.s.open) else { return };
+        let Some(query) = open.search.as_ref().and_then(|search| clean_title(&search.query)) else { return };
+        let t = self.s.t();
+        let same =
+            |f: &Folder| same_path(&f.path, &dir) && f.query.as_deref().is_some_and(|kept| kept.to_lowercase() == query.to_lowercase());
+        if let Some(id) = self.s.folders.iter().find(|f| same(f)).map(|f| f.id) {
+            // Kept already: it is put back on the panel if it was taken off.
+            self.pin(id);
+        } else if self.s.folders.len() >= MAX_FOLDERS {
+            return self.alert(t.toast_too_many.to_owned());
+        } else {
+            let id = TabId(self.s.next_tab);
+            self.s.next_tab += 1;
+            self.out.push(Effect::CountDir { tab: id, dir: dir.clone(), id: None, again: false });
+            self.s.folders.push(Folder {
+                id,
+                icon: Icon::Search,
+                own_icon: true,
+                picture: None,
+                query: Some(query.clone()),
+                path: dir,
+                title: query.clone(),
+                pinned: true,
+                count: None,
+                missing: false,
+                dir_id: None,
+            });
+            self.save();
+            self.keep();
+        }
+        self.toast(fill(t.toast_search_pinned, &[&query]), None);
+    }
+
     fn add_folder(&mut self, path: PathBuf, rename: bool) {
-        let known = self.s.folders.iter().find(|f| same_path(&f.path, &path)).map(|f| f.id);
+        // A search kept of the directory is not the directory.
+        let known = self.s.folders.iter().find(|f| same_path(&f.path, &path) && f.query.is_none()).map(|f| f.id);
         let id = if let Some(id) = known {
             self.pin(id);
             id
@@ -1405,6 +1451,7 @@ impl Cx<'_> {
                 icon: Icon::for_folder_name(&title),
                 own_icon: false,
                 picture: None,
+                query: None,
                 path,
                 title,
                 pinned: true,
@@ -2330,6 +2377,8 @@ impl Cx<'_> {
             MenuAction::DeleteTab(id) if self.s.folder(id).is_some_and(|f| self.s.holds_system_folder(&f.path)) => {
                 self.alert(self.s.t().err_system_folder.to_owned());
             }
+            // A search kept on the panel has no directory of its own to delete.
+            MenuAction::DeleteTab(id) if self.s.folder(id).is_some_and(|f| f.query.is_some()) => {}
             MenuAction::DeleteTab(id) => self.ask(Confirm::DeleteFolder(id)),
             MenuAction::PinTab(id) => self.pin(id),
             MenuAction::ChooseIcon(what) => follow_with(self, MenuKind::Icons(what)),

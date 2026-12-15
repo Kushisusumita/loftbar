@@ -222,8 +222,10 @@ fn folder_menu(s: &AppState, id: TabId) -> Vec<MenuItem> {
         item(t.open_in_explorer, Icon::FolderOpen, MenuAction::ExploreTab(id)).enabled(!folder.missing),
         item(t.icon_item, Icon::Star, MenuAction::ChooseIcon(IconFor::Tab(id))),
         item(t.forget_folder, Icon::Minus, MenuAction::ForgetTab(id)).separated(),
+        // A search kept on the panel is taken off the list; it has no directory of its
+        // own to delete, and the one it searches is not its to delete.
         item(t.delete_folder, Icon::Bin, MenuAction::DeleteTab(id))
-            .enabled(!folder.missing && !s.holds_system_folder(&folder.path))
+            .enabled(!folder.missing && !s.holds_system_folder(&folder.path) && folder.query.is_none())
             .danger(),
     ]
 }

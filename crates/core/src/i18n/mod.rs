@@ -422,6 +422,8 @@ pub struct Strings {
     pub show_extensions: &'static str,
     pub search: &'static str,
     pub searching: &'static str,
+    /// Keeps a search on the panel as a folder that opens already searched.
+    pub pin_search: &'static str,
     pub found_none: &'static str,
     pub view: &'static str,
     pub view_icons: &'static str,
@@ -486,6 +488,7 @@ pub struct Strings {
     pub toast_too_many: &'static str,
     pub toast_imported: &'static str,
     pub toast_exported: &'static str,
+    pub toast_search_pinned: &'static str,
     pub toast_path_copied: &'static str,
     pub toast_copied: &'static str,
     pub toast_cut: &'static str,

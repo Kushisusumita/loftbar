@@ -36,7 +36,7 @@ impl App {
         let folders = (0..count)
             .map(|n| {
                 let title = names.get(n).map_or_else(|| format!("Папка {n}"), |t| (*t).to_owned());
-                FolderConfig { path: format!("C:\\{title}").into(), title, icon: None, pinned: true, id: None, picture: None }
+                FolderConfig { path: format!("C:\\{title}").into(), title, icon: None, pinned: true, id: None, picture: None, query: None }
             })
             .collect();
         let s = AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru);
@@ -1798,8 +1798,15 @@ fn foreign_config() -> Config {
     let mut cfg = Config { language: Language::De, ..Config::default() };
     cfg.look.position = Position::Right;
     cfg.behavior.motion = false;
-    cfg.folders =
-        vec![FolderConfig { path: "E:\\Neu".into(), title: "Neu".into(), icon: Some(Icon::Star), pinned: true, id: None, picture: None }];
+    cfg.folders = vec![FolderConfig {
+        path: "E:\\Neu".into(),
+        title: "Neu".into(),
+        icon: Some(Icon::Star),
+        pinned: true,
+        id: None,
+        picture: None,
+        query: None,
+    }];
     cfg.icons = vec![
         IconChoice { path: "E:\\Neu\\Unter".into(), icon: Icon::Flag, picture: None },
         IconChoice { path: "relative".into(), icon: Icon::Flag, picture: None },
@@ -3256,6 +3263,7 @@ fn the_starter_folders_are_called_by_their_names_in_the_language_in_use() {
         pinned: true,
         id: None,
         picture: None,
+        query: None,
     };
     let folders = vec![named("Музыка"), named("Downloads"), named("Мои игры")];
     let mut app = App {
@@ -4499,4 +4507,69 @@ fn a_look_is_taken_from_an_entrys_menu_too_and_goes_away_with_its_folder() {
     assert!(app.s.preview.is_some());
     app.send(Msg::Deactivated);
     assert!(app.s.preview.is_none() && app.s.open.is_none());
+}
+
+// ── A search kept on the panel ──────────────────────────────────────────────────
+
+#[test]
+fn a_search_is_kept_on_the_panel_as_a_folder_that_opens_already_searched() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    assert!(!flyout_scene(&app).has_hit(&Target::SearchPin), "there is nothing to keep before something is looked for");
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed(" отчёт ".into())));
+    assert!(flyout_scene(&app).has_hit(&Target::SearchPin));
+    let before = app.s.folders.len();
+    app.click(Target::SearchPin);
+    assert_eq!(app.s.folders.len(), before + 1);
+    let kept = app.s.folders.last().expect("the search").clone();
+    assert_eq!((kept.title.as_str(), kept.query.as_deref(), kept.icon, kept.pinned), ("отчёт", Some("отчёт"), Icon::Search, true));
+    assert_eq!(kept.path, PathBuf::from("C:\\Работа"));
+    assert!(app.saved() && app.toast_text() == "Поиск «отчёт» закреплён на панели");
+    assert_eq!(app.s.config().folders.last().and_then(|f| f.query.clone()).as_deref(), Some("отчёт"));
+    // Kept twice, it is on the panel once.
+    app.click(Target::SearchPin);
+    assert_eq!(app.s.folders.len(), before + 1);
+
+    // Opened from the panel, the folder is searched at once, and says so in its field.
+    let effects = app.click(Target::Tab(kept.id));
+    assert!(effects.contains(&Effect::Search { dir: "C:\\Работа".into(), query: "отчёт".into() }), "{effects:?}");
+    assert!(effects.contains(&Effect::ListDir("C:\\Работа".into())), "the directory under the search is read too");
+    assert_eq!(app.open().search.as_ref().map(|search| (search.query.as_str(), search.typing)), Some(("отчёт", false)));
+    app.send(Msg::Found {
+        dir: "C:\\Работа".into(), query: "отчёт".into(), entries: vec![file("Архив\\Отчёт 2023.docx")]
+    });
+    assert_eq!(app.open().shown().len(), 1);
+    let scene = flyout_scene(&app);
+    assert!(scene.has_text("отчёт") && !scene.has_hit(&Target::SearchPin), "it is the search the panel keeps: nothing more to keep");
+    // With the search put away it is the directory itself.
+    app.list(work_files());
+    app.click(Target::SearchClear);
+    assert_eq!(app.open().shown().len(), 3);
+}
+
+#[test]
+fn a_kept_search_is_not_its_directory_and_cannot_delete_it() {
+    let mut app = App::new();
+    app.open_with(WORK, work_files());
+    app.key_with(Key::Char('f'), CTRL);
+    app.send(Msg::Edit(EditMsg::Changed("смета".into())));
+    app.click(Target::SearchPin);
+    let kept = app.s.folders.last().expect("the search").id;
+    // The directory is added to the panel as itself: the search of it does not stand for it.
+    app.send(Msg::Dismiss);
+    app.send(Msg::Dismiss);
+    app.click(Target::Tab(WORK));
+    app.context(Target::Tab(WORK));
+    app.pick("Убрать с панели");
+    app.send(Msg::FolderPicked(Some("C:\\Работа".into())));
+    assert!(app.s.folder(WORK).is_some_and(|f| f.pinned), "the folder itself came back, not another search");
+    assert_eq!(app.s.folders.iter().filter(|f| f.path == Path::new("C:\\Работа")).count(), 2);
+    // From the list in settings it is taken off the list, and never deletes a directory.
+    app.s.menu = Some(Menu { kind: MenuKind::Folder(kept), anchor: Anchor::At(Point::new(10.0, 10.0)), scroll: 0.0, cursor: None });
+    let delete = menu_items(&app.s).into_iter().find(|item| item.action == MenuAction::DeleteTab(kept)).expect("the item");
+    assert!(!delete.enabled);
+    app.pick_action(MenuAction::ForgetTab(kept));
+    assert!(app.s.folder(kept).is_none() && app.s.folder(WORK).is_some());
+    assert!(!app.effects.iter().any(|effect| matches!(effect, Effect::Fs(FsRequest::Recycle { .. }))));
 }

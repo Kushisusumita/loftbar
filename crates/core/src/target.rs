@@ -37,6 +37,8 @@ pub enum Target {
     /// Opens the field a search is typed into, or goes back to typing in it.
     SearchButton,
     SearchClear,
+    /// Keeps the search on show on the panel, as a folder that opens already searched.
+    SearchPin,
     SortButton,
     Item(String),
     ItemMore(String),

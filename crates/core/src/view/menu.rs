@@ -566,6 +566,7 @@ mod tests {
                 pinned: true,
                 id: None,
                 picture: None,
+                query: None,
             })
             .collect();
         AppState::new(Config { folders, ..Config::default() }, Size::new(1440.0, 810.0), Lang::Ru)
