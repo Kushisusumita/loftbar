@@ -20,7 +20,7 @@ const PAD: f32 = 14.0;
 const HEADER: f32 = 36.0;
 const HEADER_GAP: f32 = 8.0;
 const MIN_COLUMN: f32 = 92.0;
-const TILE_GAP: f32 = 4.0;
+pub(crate) const TILE_GAP: f32 = 4.0;
 /// How strongly the accent shows under an entry that is picked out.
 const PICKED: f32 = 0.3;
 /// How much of an entry that Windows hides is left to see.
@@ -300,7 +300,15 @@ fn tiling(s: &AppState, open: &OpenFolder) -> Tiling {
                 icon: (FILE_ICON + grown * 8.0 / 15.0).round(),
                 glyph: (FOLDER_GLYPH + grown * 0.4).round(),
                 picture: side,
-                max_h: if grown > 0.0 { GRID_MAX_H_LARGE } else { GRID_MAX_H },
+                // The largest tiles get the height of the wall of pictures: two rows
+                // of them and the beginning of a third.
+                max_h: if side > WIDE_ICONS {
+                    MOSAIC_MAX_H
+                } else if grown > 0.0 {
+                    GRID_MAX_H_LARGE
+                } else {
+                    GRID_MAX_H
+                },
                 lines: false,
                 wall: false,
                 list: false,

@@ -239,6 +239,8 @@ pub enum Icon {
     Columns,
     /// A table: lines under a line of titles.
     Rows,
+    /// A list: names in two columns, a mark before each.
+    Names,
 }
 
 impl Icon {
@@ -434,7 +436,7 @@ impl Icon {
     ];
 
     /// Icons the interface draws itself with.
-    pub const GLYPHS: [Icon; 35] = [
+    pub const GLYPHS: [Icon; 36] = [
         Icon::Tune,
         Icon::Wide,
         Icon::Pen,
@@ -470,11 +472,12 @@ impl Icon {
         Icon::Mosaic,
         Icon::Columns,
         Icon::Rows,
+        Icon::Names,
     ];
 
     /// The variant declared last.
     #[cfg(test)]
-    const LAST: Icon = Icon::Rows;
+    const LAST: Icon = Icon::Names;
 
     pub const fn path(self) -> &'static str {
         match self {
@@ -715,6 +718,9 @@ impl Icon {
             Icon::More => "M6 12h.01M12 12h.01M18 12h.01",
             Icon::Check => "M5 12.5l4.5 4.5L19 7.5",
             Icon::List => "M4 7h12M4 12h12M4 17h7M15.5 15l2.5 2.5 2.5-2.5",
+            Icon::Names => {
+                "M4 7h.01M7.5 7h4M4 12h.01M7.5 12h4M4 17h.01M7.5 17h4M14.5 7h.01M18 7h2.5M14.5 12h.01M18 12h2.5M14.5 17h.01M18 17h2.5"
+            }
             Icon::Exit => "M10 4H5v16h5M15 8l4 4-4 4M19 12H9",
             Icon::Grip => "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
             Icon::Refresh => "M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4",

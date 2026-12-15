@@ -628,8 +628,21 @@ impl Cx<'_> {
                     self.with_open(|open| open.panes[level].scroll = clamp_scroll(open.panes[level].scroll + delta, info));
                     return;
                 }
-                let info = view::flyout::scroll_info(self.s, self.measure);
-                self.with_open(|open| open.scroll = clamp_scroll(open.scroll + delta, info));
+                let Some(l) = view::flyout::layout(self.s, self.measure) else { return };
+                // A list is turned a whole column at a time: a name cut in half at the
+                // edge of the window is no use to anyone.
+                let stride = l.list_rows.map(|_| l.column_w + view::flyout::TILE_GAP);
+                self.with_open(|open| {
+                    let to = match stride {
+                        Some(stride) => {
+                            let at = (open.scroll / stride).round();
+                            let columns = (delta / stride).round();
+                            (at + if columns == 0.0 { delta.signum() } else { columns }) * stride
+                        }
+                        None => open.scroll + delta,
+                    };
+                    open.scroll = clamp_scroll(to, l.scroll);
+                });
             }
             Surface::Settings => {
                 let info = view::settings::scroll_info(self.s, self.measure);
