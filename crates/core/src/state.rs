@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::color::Hsv;
-use crate::config::{Behavior, Config, IconChoice, Look, Position, SCHEMA};
+use crate::config::{Behavior, Config, Hotkey, IconChoice, Look, Position, SCHEMA};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language, Strings, fill};
 use crate::icons::Icon;
@@ -88,6 +88,8 @@ pub struct AppState {
     pub(crate) next_tab: u32,
     pub(crate) generation: u32,
     pub(crate) last_settings_tab: SettingsTab,
+    /// The folder that was open last: the one the keys that call the panel bring back.
+    pub(crate) last_tab: Option<TabId>,
     /// A new version is in place; restart as soon as nothing is open.
     pub(crate) restart_when_idle: bool,
     /// The user pressed the update button: no need to wait for a quiet moment.
@@ -335,6 +337,8 @@ pub enum MenuKind {
     /// What the entries of the folder window are ordered by.
     Sort,
     Languages,
+    /// The keys that call the panel, to choose among.
+    Hotkeys,
     /// What can be done with the settings as a whole, and with the program.
     SettingsActions,
     /// A grid of icons to choose from.
@@ -585,6 +589,7 @@ impl AppState {
             presence: Presence::default(),
             generation: 0,
             last_settings_tab: SettingsTab::default(),
+            last_tab: None,
             restart_when_idle: false,
             update_by_hand: false,
         };
@@ -951,6 +956,10 @@ pub enum Msg {
     },
     /// What the program itself was carrying out was let go somewhere, or brought back.
     DragEnded,
+    /// The keys that call the panel were pressed, in whatever program.
+    Hotkey,
+    /// Windows would not give the program the keys it asked for: another has them.
+    HotkeyRefused,
     /// Another program put something on the clipboard, or emptied it.
     ClipboardChanged,
     /// What was to be pasted has been; `false` when the clipboard held no files.
@@ -1082,6 +1091,9 @@ pub enum Effect {
     PickFolder,
     SetTaskbarAutoHide(bool),
     SetAutostart(bool),
+    /// Ask Windows for the keys that call the panel, in place of those held before;
+    /// with none named, give up those held.
+    SetHotkey(Hotkey),
     /// Ask where to save the settings, and save them there.
     ExportConfig,
     /// Ask for a settings file and read it.

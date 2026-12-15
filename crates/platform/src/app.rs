@@ -14,11 +14,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, FindWindowExW,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, KillTimer, MSG, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLIPBOARDUPDATE,
-    WM_TIMER, WNDCLASSEXW,
+    WM_HOTKEY, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -47,6 +50,8 @@ pub(crate) const WM_DRAG: u32 = WM_APP + 5;
 /// Posted by the program to itself: paste what the clipboard holds into the folder
 /// that is waiting for it. It carries no data; with nothing waiting it does nothing.
 pub(crate) const WM_PASTE: u32 = WM_APP + 6;
+/// The one set of keys the program asks Windows for: its number among such sets.
+const SHORTCUT: i32 = 1;
 const MAIN_CLASS: PCWSTR = w!("Loftbar.Main");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +119,8 @@ pub enum Event {
     Dropped(Vec<PathBuf>),
     /// What the program itself was carrying out has been let go somewhere, or brought back.
     DragEnded,
+    /// The keys the program asked Windows for were pressed, in whatever program.
+    Shortcut,
     /// Another program put something on the clipboard, or emptied it.
     ClipboardChanged,
     /// What was to be pasted into a folder has been: whether the clipboard held
@@ -176,6 +183,36 @@ pub(crate) fn listen(handle: impl FnMut(Event) + 'static) {
 
 pub(crate) fn main_window() -> HWND {
     HWND(MAIN.get() as *mut _)
+}
+
+/// Keys that, pressed together in any program, call this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// The key pressed with them, by the number Windows knows it under.
+    pub key: u16,
+}
+
+/// Asks Windows for the keys that raise [`Event::Shortcut`] wherever they are pressed,
+/// in place of those held before; with none, only gives those up. Fails when another
+/// program has the keys, and then none are held.
+pub fn set_shortcut(shortcut: Option<Shortcut>) -> Result<()> {
+    let main = main_window();
+    // SAFETY: the main window belongs to this thread; giving up keys that were never
+    // held fails and changes nothing.
+    unsafe {
+        let _ = UnregisterHotKey(Some(main), SHORTCUT);
+        if let Some(keys) = shortcut {
+            let held = [(keys.ctrl, MOD_CONTROL), (keys.alt, MOD_ALT), (keys.shift, MOD_SHIFT), (keys.win, MOD_WIN)];
+            // Held down, the keys call once, not over and over.
+            let with = held.into_iter().filter(|(on, _)| *on).fold(MOD_NOREPEAT, |all, (_, key)| all | key);
+            RegisterHotKey(Some(main), SHORTCUT, with, u32::from(keys.key))?;
+        }
+    }
+    Ok(())
 }
 
 /// Starts a one-shot timer; starting it again restarts it. Fires `Event::Timer(id)`.
@@ -251,6 +288,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_DRAG => {
             crate::drag::carry_out();
+            LRESULT(0)
+        }
+        // Only the keys asked for with `set_shortcut` arrive here, and they carry nothing.
+        WM_HOTKEY => {
+            dispatch(Event::Shortcut);
             LRESULT(0)
         }
         WM_PASTE => {

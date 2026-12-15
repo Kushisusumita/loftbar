@@ -276,6 +276,34 @@ impl SortBy {
     }
 }
 
+/// The keys that call the panel from any program: a few that other programs seldom
+/// take, to choose among.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Hotkey {
+    #[default]
+    Off,
+    CtrlAltSpace,
+    CtrlShiftSpace,
+    AltBackquote,
+    WinAltSpace,
+}
+
+impl Hotkey {
+    pub const ALL: [Hotkey; 5] = [Hotkey::Off, Hotkey::CtrlAltSpace, Hotkey::CtrlShiftSpace, Hotkey::AltBackquote, Hotkey::WinAltSpace];
+
+    /// The keys as they are written on a keyboard; nothing for none.
+    pub fn keys(self) -> Option<&'static str> {
+        match self {
+            Hotkey::Off => None,
+            Hotkey::CtrlAltSpace => Some("Ctrl + Alt + Space"),
+            Hotkey::CtrlShiftSpace => Some("Ctrl + Shift + Space"),
+            Hotkey::AltBackquote => Some("Alt + `"),
+            Hotkey::WinAltSpace => Some("Win + Alt + Space"),
+        }
+    }
+}
+
 /// Where folders stand among the files of a folder window.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -547,6 +575,8 @@ pub struct Behavior {
     pub new_folder_button: bool,
     /// Say what was done in a toast, with a way to undo it. Problems are said anyway.
     pub toasts: bool,
+    /// The keys that call the panel and open the search, from any program.
+    pub hotkey: Hotkey,
     /// The panel keeps off an edge of its monitor that another monitor lies beyond.
     pub mind_monitors: bool,
     /// The screen edge summons the panel only while the desktop is in front, not while
@@ -629,6 +659,7 @@ impl Default for Behavior {
             sort_button: true,
             new_folder_button: true,
             toasts: true,
+            hotkey: Hotkey::default(),
             mind_monitors: true,
             desktop_only: false,
             confirm_delete: true,

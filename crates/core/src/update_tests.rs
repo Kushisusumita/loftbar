@@ -2,7 +2,7 @@
 //! and effects out.
 
 use super::*;
-use crate::config::{Config, Density, FolderConfig, FolderOrder, GroupBy, ViewMode};
+use crate::config::{Config, Density, FolderConfig, FolderOrder, GroupBy, Hotkey, ViewMode};
 use crate::geom::{Point, Rect, Size};
 use crate::i18n::{Lang, Language};
 use crate::model::{DirId, EntryKind, GroupKey};
@@ -4379,4 +4379,57 @@ fn the_ground_of_a_folder_window_has_a_menu_of_its_own() {
     assert_eq!(app.key_with(Key::Char('x'), CTRL), vec![]);
     let copied = app.key_with(Key::Char('c'), CTRL);
     assert!(copied.contains(&Effect::CopyFiles { paths: vec!["C:\\Работа\\Архив\\Отчёт 2023.docx".into()], cut: false }));
+}
+
+// ── The keys that call the panel ────────────────────────────────────────────────
+
+#[test]
+fn the_keys_that_call_the_panel_are_chosen_in_the_settings_and_asked_of_windows() {
+    let mut app = App::new();
+    assert!(!app.send(Msg::Started).iter().any(|effect| matches!(effect, Effect::SetHotkey(_))), "none to begin with: nothing is asked");
+    app.click(Target::Gear);
+    app.click(Target::SettingsTab(SettingsTab::General));
+    app.click(Target::Button(ButtonKey::Hotkey));
+    assert_eq!(app.labels(), ["Выключено", "Ctrl + Alt + Space", "Ctrl + Shift + Space", "Alt + `", "Win + Alt + Space"]);
+    let effects = app.pick("Ctrl + Alt + Space");
+    assert!(effects.contains(&Effect::SetHotkey(Hotkey::CtrlAltSpace)) && app.saved());
+    assert_eq!(app.s.config().behavior.hotkey, Hotkey::CtrlAltSpace);
+    // Another program has them: the settings say none again, and the user is told.
+    let effects = app.send(Msg::HotkeyRefused);
+    assert_eq!(app.s.behavior.hotkey, Hotkey::Off);
+    assert!(effects.contains(&Effect::SetHotkey(Hotkey::Off)) && app.toast_text() == "Это сочетание занято другой программой");
+    // Settings that name keys ask for them when the program starts.
+    let mut app = App::new();
+    app.s.behavior.hotkey = Hotkey::AltBackquote;
+    assert!(app.send(Msg::Started).contains(&Effect::SetHotkey(Hotkey::AltBackquote)));
+    assert!(!app.click(Target::Gear).iter().any(|effect| matches!(effect, Effect::SetHotkey(_))), "and not again while they stay the same");
+}
+
+#[test]
+fn the_keys_bring_back_the_folder_that_was_open_last_with_its_search_ready() {
+    let mut app = App::new();
+    let effects = app.send(Msg::Hotkey);
+    assert_eq!(app.open().tab, GAMES, "the first of the panel, when none was open before");
+    assert!(app.open().search.as_ref().is_some_and(|search| search.typing));
+    assert!(effects.contains(&Effect::ListDir("C:\\Игры".into())) && effects.contains(&Effect::PrepareSearch("C:\\Игры".into())));
+    assert!(app.s.panel_shown(), "the panel is out for as long as the folder is open");
+    app.send(Msg::Hotkey);
+    assert!(app.s.open.is_none(), "pressed again, they put it away");
+
+    app.open_with(WORK, work_files());
+    app.send(Msg::Deactivated);
+    assert!(app.s.open.is_none());
+    app.send(Msg::Hotkey);
+    assert_eq!(app.open().tab, WORK, "the one that was open last");
+    // A folder taken off the panel in the meantime is not the one that comes back.
+    app.send(Msg::Hotkey);
+    app.context(Target::Tab(WORK));
+    app.pick("Убрать с панели");
+    app.send(Msg::Hotkey);
+    assert_eq!(app.open().tab, GAMES);
+    // The settings window gives way to it.
+    app.send(Msg::Hotkey);
+    app.click(Target::Gear);
+    app.send(Msg::Hotkey);
+    assert!(app.s.settings.is_none() && app.s.open.is_some());
 }

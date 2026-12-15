@@ -301,6 +301,12 @@ fn general_rows(s: &AppState) -> Vec<Row> {
         Row::new(t.language, "", Control::Choice { key: ButtonKey::Language, label: s.language.label(t).to_owned(), extra: None })
             .icon(Icon::Lang),
         switch(t.autostart, "", SwitchKey::Autostart, s.toggles.autostart).icon(Icon::Power),
+        Row::new(
+            t.hotkey,
+            t.hotkey_hint,
+            Control::Choice { key: ButtonKey::Hotkey, label: b.hotkey.keys().unwrap_or(t.hotkey_off).to_owned(), extra: None },
+        )
+        .icon(Icon::Keyboard),
         switch(t.toasts, t.toasts_hint, SwitchKey::Toasts, b.toasts).icon(Icon::Bell),
     ]
 }
