@@ -170,6 +170,7 @@ pub const KO: Strings = Strings {
     choose_icon: "아이콘 선택",
     show_in_explorer: "파일 탐색기에서 보기",
     copy_path: "경로 복사",
+    preview: "미리 보기",
     copy: "복사",
     cut: "잘라내기",
     paste: "붙여넣기",

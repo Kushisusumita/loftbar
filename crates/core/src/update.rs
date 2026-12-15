@@ -16,7 +16,6 @@ use crate::model::{
     DirId, Entry, Folder, MAX_FOLDERS, MAX_PICTURES, NO_SIZE, SHAPE_PLAIN, TabId, clean_title, folders_from_config, group_entries,
     is_picture_name, sort_entries, title_from_path,
 };
-use crate::names::split_ext;
 use crate::names::{ItemName, same_name, unique_name};
 use crate::scene::{ScrollInfo, TextMeasure};
 use crate::state::*;
@@ -247,6 +246,12 @@ impl Cx<'_> {
                     self.out.push(Effect::CancelTimer(TimerId::Spring));
                 }
             }
+            Msg::TextRead { path, lines } => {
+                // What turned out not to be text is shown as any other file is.
+                if let Some(preview) = self.s.preview.as_mut().filter(|preview| preview.path == path) {
+                    preview.shows = lines.map_or(Shows::Card, |lines| Shows::Text(Some(lines)));
+                }
+            }
             Msg::Hotkey => self.call(),
             // The keys stay with whoever has them, and the settings say so.
             Msg::HotkeyRefused => {
@@ -349,7 +354,7 @@ impl Cx<'_> {
             // An entry says its whole name, and what a table would say beside it.
             Target::Item(name) if s.moving.is_none() => {
                 let open = s.open.as_ref().filter(|open| open.rename.is_none() && open.ask.is_none())?;
-                open.shown().iter().find(|entry| &entry.name == name).map(|entry| note(entry.leaf().to_owned(), self.known_of(entry)))
+                open.shown().iter().find(|entry| &entry.name == name).map(|entry| note(entry.leaf().to_owned(), s.known_of(entry)))
             }
             Target::PaneItem(level, name) if s.moving.is_none() => {
                 let above = s.open.as_ref().and_then(|open| open.panes.get(*level))?;
@@ -358,7 +363,7 @@ impl Cx<'_> {
                     .entries()
                     .iter()
                     .find(|entry| &entry.name == name)
-                    .map(|entry| note(entry.leaf().to_owned(), self.known_of(entry)))
+                    .map(|entry| note(entry.leaf().to_owned(), s.known_of(entry)))
             }
             Target::SearchClear => hint(t.close),
             Target::IconReset => hint(t.icon_reset),
@@ -367,21 +372,6 @@ impl Cx<'_> {
             Target::Button(ButtonKey::FetchFont) => hint(t.font_fetch_add),
             _ => None,
         }
-    }
-
-    /// What is known of an entry beside its name, in a line: where a search found it,
-    /// its kind, its size, when it was last changed. Whatever is not known is left out.
-    fn known_of(&self, entry: &Entry) -> String {
-        let lang = self.s.lang();
-        let kind = if entry.type_name.is_empty() && !entry.is_dir() {
-            split_ext(entry.leaf()).1.trim_start_matches('.').to_uppercase()
-        } else {
-            entry.type_name.to_string()
-        };
-        let size = if entry.is_dir() { String::new() } else { lang.size(entry.size) };
-        let changed = if entry.modified == 0 { String::new() } else { lang.date(entry.modified as i64 + i64::from(entry.zone)) };
-        let known = [entry.below().to_owned(), kind, size, changed];
-        known.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · ")
     }
 
     /// Whether the panel shows the folder's whole name.
@@ -573,6 +563,8 @@ impl Cx<'_> {
                 let turned = self.s.behavior.sort == by && !self.s.behavior.sort_desc;
                 self.sort_by(by, turned);
             }
+            // A look at a file is put away by a click anywhere on it.
+            Target::Preview | Target::PreviewClose => self.s.preview = None,
             Target::Item(name) => self.click_item(&name, p.mods),
             Target::PaneItem(level, name) => self.click_pane_item(level, &name),
             Target::Pane(_) => {}
@@ -818,6 +810,9 @@ impl Cx<'_> {
         let columns = self.s.behavior.view == ViewMode::Columns && !found;
         let here = self.under_cursor();
         match key {
+            // The space bar looks at the entry the keyboard is on, without opening it;
+            // pressed again it puts the look away.
+            Key::Char(' ') if plain => self.look_at(here.filter(|_| self.s.preview.is_none())),
             Key::Char('f') if only(true, false, false) => self.start_search(),
             Key::F3 if plain => self.start_search(),
             Key::Char('n') if only(true, true, false) => self.new_folder(),
@@ -1004,6 +999,38 @@ impl Cx<'_> {
         };
         let scroll = l.scroll_showing(to, open.scroll.clamp(0.0, l.scroll.max));
         self.with_open(|open| (open.cursor, open.scroll) = (Some(to), scroll));
+        self.look_on();
+    }
+
+    /// While a file is being looked at, the look follows the keyboard to another entry.
+    fn look_on(&mut self) {
+        if self.s.preview.is_some() {
+            self.look_at(self.under_cursor());
+        }
+    }
+
+    /// Shows the entry called `name` without opening it: a picture as large as there
+    /// is room for, the beginning of a text, or what is known of anything else. With
+    /// no name, the look is put away.
+    fn look_at(&mut self, name: Option<String>) {
+        self.s.preview = None;
+        let (Some(dir), Some(name)) = (self.s.open_dir(), name) else { return };
+        let Some(entry) = self.entry(&name).cloned() else { return };
+        let path = dir.join(&name);
+        let shows = if entry.is_picture() {
+            // The picture is fitted by its proportions: read, if they are not known yet.
+            if entry.awaits_its_size() {
+                self.out.push(Effect::ReadSizes { dir, wanted: vec![(name.clone(), entry.attributes)] });
+            }
+            Shows::Picture
+        } else if entry.is_text() {
+            self.out.push(Effect::ReadText(path.clone()));
+            Shows::Text(None)
+        } else {
+            Shows::Card
+        };
+        self.s.menu = None;
+        self.s.preview = Some(Preview { name, path, shows });
     }
 
     /// Typing a character goes to the next entry whose name begins with it.
@@ -1018,6 +1045,7 @@ impl Cx<'_> {
         let (Some(to), Some(l)) = (hit, view::flyout::layout(self.s, self.measure)) else { return };
         let scroll = l.scroll_showing(to, open.scroll.clamp(0.0, l.scroll.max));
         self.with_open(|open| (open.cursor, open.scroll) = (Some(to), scroll));
+        self.look_on();
     }
 
     fn menu_under_cursor(&mut self) {
@@ -1043,7 +1071,8 @@ impl Cx<'_> {
             let let_go = |o: &mut OpenFolder| !std::mem::take(&mut o.selected).is_empty();
             s.open.as_mut().is_some_and(|o| o.rename.take().is_some() || o.ask.take().is_some() || let_go(o) || o.search.take().is_some())
         };
-        let put_away = s.confirm.take().is_some()
+        let put_away = s.preview.take().is_some()
+            || s.confirm.take().is_some()
             || s.drag.take().is_some()
             || s.menu.take().is_some()
             || s.tab_rename.take().is_some()
@@ -1229,6 +1258,7 @@ impl Cx<'_> {
         self.quiet();
         self.s.open = None;
         self.s.moving = None;
+        self.s.preview = None;
     }
 
     fn open_tab(&mut self, id: TabId) {
@@ -1522,6 +1552,7 @@ impl Cx<'_> {
     // ── Inside a folder ─────────────────────────────────────────────────────────
 
     fn navigate(&mut self, rel: Vec<String>) {
+        self.s.preview = None;
         self.s.generation += 1;
         let generation = self.s.generation;
         self.s.menu = None;
@@ -2314,6 +2345,12 @@ impl Cx<'_> {
             MenuAction::ToggleAutoHide => self.flip_behavior(|b| b.auto_hide = !b.auto_hide),
             MenuAction::GoCrumb(depth) => self.go_to_depth(depth),
             MenuAction::OpenItem(name) => self.activate_item(&name),
+            MenuAction::Preview(name) => {
+                // The keyboard goes to the entry looked at: the arrows go on from it.
+                let at = self.s.open.as_ref().and_then(|open| open.shown().iter().position(|entry| entry.name == name));
+                self.with_open(|open| open.cursor = at.or(open.cursor));
+                self.look_at(Some(name));
+            }
             MenuAction::RenameItem(name) => {
                 self.with_open(|open| open.rename = Some(Rename { value: name.clone(), name, error: false }));
             }

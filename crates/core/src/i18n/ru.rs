@@ -170,6 +170,7 @@ pub const RU: Strings = Strings {
     choose_icon: "Выберите значок",
     show_in_explorer: "Показать в Проводнике",
     copy_path: "Копировать путь",
+    preview: "Быстрый просмотр",
     copy: "Копировать",
     cut: "Вырезать",
     paste: "Вставить",

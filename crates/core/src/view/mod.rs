@@ -4,6 +4,7 @@ pub mod confirm;
 pub mod flyout;
 pub mod menu;
 pub mod panel;
+pub mod preview;
 pub mod settings;
 pub mod tip;
 pub mod toast;

@@ -56,6 +56,8 @@ pub enum Job {
         dir: PathBuf,
         wanted: Vec<(String, u32)>,
     },
+    /// Read the beginning of a file as text, for a look at it.
+    Peek(PathBuf),
     /// Look at a folder's directory. If it is not there and its identity is known, look
     /// for where on its drive it went. `again` marks a second look at one found gone.
     Count {
@@ -115,6 +117,11 @@ pub enum Done {
     Sized {
         dir: PathBuf,
         sizes: Vec<(String, (u32, u32))>,
+    },
+    /// The first lines of a file read for a look at it; none when it is not text.
+    Peeked {
+        path: PathBuf,
+        lines: Option<Vec<String>>,
     },
     Counted {
         tab: TabId,
@@ -408,6 +415,10 @@ fn run(job: Job, paths: &Paths) -> Option<Done> {
         Job::Sizes { dir, wanted } => {
             let sizes = files::picture_sizes(&dir, wanted);
             Some(Done::Sized { dir, sizes })
+        }
+        Job::Peek(path) => {
+            let lines = files::text_head(&path);
+            Some(Done::Peeked { path, lines })
         }
         Job::Count { tab, dir, known, again, hidden } => Some(match files::look(&dir, hidden) {
             found @ Found::Holds(_) => Done::Counted { tab, found, id: loftbar_platform::dir_id(&dir), again },

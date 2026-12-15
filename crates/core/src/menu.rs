@@ -27,6 +27,8 @@ pub enum MenuAction {
     ToggleAutoHide,
     GoCrumb(usize),
     OpenItem(String),
+    /// Look at the item without opening it.
+    Preview(String),
     RenameItem(String),
     MoveItem(String),
     DeleteItem(String),
@@ -289,6 +291,7 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
         // What a search found can be opened and shown where it lies; to change it, go there.
         return vec![
             item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
+            item(t.preview, Icon::Eye, MenuAction::Preview(owned())),
             item(t.copy, Icon::Files, MenuAction::CopyItem(owned())),
             item(t.show_in_explorer, Icon::FolderOpen, MenuAction::RevealItem(owned())),
             item(t.copy_path, Icon::Copy, MenuAction::CopyPath(owned())),
@@ -307,6 +310,7 @@ fn item_menu(s: &AppState, name: &str) -> Vec<MenuItem> {
     }
     let mut items = vec![
         item(t.open, if entry.is_dir() { Icon::Dir } else { Icon::Play }, MenuAction::OpenItem(owned())),
+        item(t.preview, Icon::Eye, MenuAction::Preview(owned())),
         item(t.rename, Icon::Pen, MenuAction::RenameItem(owned())),
         item(t.copy, Icon::Files, MenuAction::CopyItem(owned())),
         item(t.cut, Icon::Scissors, MenuAction::CutItem(owned())),

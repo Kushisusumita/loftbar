@@ -170,6 +170,7 @@ pub const ZH: Strings = Strings {
     choose_icon: "选择图标",
     show_in_explorer: "在文件资源管理器中显示",
     copy_path: "复制路径",
+    preview: "快速查看",
     copy: "复制",
     cut: "剪切",
     paste: "粘贴",

@@ -246,6 +246,48 @@ pub fn picture_sizes(dir: &Path, wanted: Vec<(String, u32)>) -> Vec<(String, (u3
     sized.collect()
 }
 
+/// The most of a file that is read for a look at it, and the most lines and the
+/// longest line that are shown of that: a look is at the beginning of a text.
+const HEAD_BYTES: u64 = 48 * 1024;
+const HEAD_LINES: usize = 200;
+const HEAD_LINE_CHARS: usize = 400;
+
+/// The first lines of the file at `path`, for a look at it without opening it. Nothing
+/// when it is not a file, cannot be read, or is not text: what holds a zero byte is
+/// taken for anything but. The bytes are read as UTF-8, or as UTF-16 where the file
+/// begins with the mark of it, and only ever shown as text.
+pub fn text_head(path: &Path) -> Option<Vec<String>> {
+    // A file and nothing else: a pipe or a device would keep the reader waiting.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(HEAD_BYTES).read_to_end(&mut bytes).ok()?;
+    let wide = |pair: fn([u8; 2]) -> u16, bytes: &[u8]| {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|two| pair(*two)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => wide(u16::from_le_bytes, rest),
+        [0xFE, 0xFF, rest @ ..] => wide(u16::from_be_bytes, rest),
+        [0xEF, 0xBB, 0xBF, rest @ ..] if !rest.contains(&0) => String::from_utf8_lossy(rest).into_owned(),
+        plain if !plain.contains(&0) => String::from_utf8_lossy(plain).into_owned(),
+        _ => return None,
+    };
+    // A letter cut in half where the reading stopped is not shown as a mark of error.
+    let text = text.trim_end_matches(char::REPLACEMENT_CHARACTER);
+    let shown = |line: &str| {
+        let plain: String = line.chars().filter(|c| *c == '\t' || !c.is_control()).take(HEAD_LINE_CHARS + 1).collect();
+        let plain = plain.replace('\t', "    ");
+        if plain.chars().count() > HEAD_LINE_CHARS {
+            plain.chars().take(HEAD_LINE_CHARS).chain(std::iter::once('…')).collect()
+        } else {
+            plain
+        }
+    };
+    Some(text.lines().take(HEAD_LINES).map(shown).collect())
+}
+
 /// What a folder window shows: the first `limit` visible entries in the order asked
 /// for, and how many visible entries there are in all.
 pub fn list(dir: &Path, limit: usize, order: Order, hidden: bool) -> io::Result<(Vec<Entry>, usize)> {
@@ -683,6 +725,38 @@ mod tests {
     use super::testing::TempDir;
     use super::*;
     use loftbar_core::config::SortBy;
+
+    #[test]
+    fn a_look_at_a_text_is_its_first_lines_and_what_is_not_text_gives_none() {
+        let tmp = TempDir::new("head");
+        let plain = tmp.file("notes.txt", "первая строка\r\n\tвторая\n\nчетвёртая");
+        assert_eq!(text_head(&plain).expect("text"), ["первая строка", "    вторая", "", "четвёртая"]);
+
+        // UTF-16 with its mark, as Notepad wrote it for years, and UTF-8 with one.
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("привет\nмир".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        std::fs::write(tmp.path().join("wide.txt"), wide).expect("write");
+        assert_eq!(text_head(&tmp.path().join("wide.txt")).expect("text"), ["привет", "мир"]);
+        std::fs::write(tmp.path().join("marked.txt"), [&[0xEF, 0xBB, 0xBF][..], "строка".as_bytes()].concat()).expect("write");
+        assert_eq!(text_head(&tmp.path().join("marked.txt")).expect("text"), ["строка"]);
+
+        // What holds a zero is not text, whatever it is called; nor is a folder, nor what is not there.
+        std::fs::write(tmp.path().join("data.txt"), [b'M', b'Z', 0, 3, 0, 0]).expect("write");
+        assert_eq!(text_head(&tmp.path().join("data.txt")), None);
+        assert_eq!(text_head(&tmp.dir("folder.txt")), None);
+        assert_eq!(text_head(&tmp.path().join("nothing.txt")), None);
+
+        // Only the beginning is read, and of it no more than a look takes in.
+        let long = tmp.file("long.log", &format!("{}\n", "я".repeat(1000)).repeat(400));
+        let head = text_head(&long).expect("text");
+        assert!(head.len() <= HEAD_LINES && !head.is_empty());
+        assert!(head.iter().all(|line| line.chars().count() <= HEAD_LINE_CHARS + 1));
+        assert!(head[0].ends_with('…'), "a line too long is cut and says so");
+        // A letter cut in half by the end of what was read is left out, not shown as an error.
+        assert!(!head.iter().any(|line| line.contains(char::REPLACEMENT_CHARACTER)));
+        // Signs that would move the cursor or ring a bell are not passed on.
+        let odd = tmp.file("odd.txt", "a\u{7}b\u{1b}[31mc");
+        assert_eq!(text_head(&odd).expect("text"), ["ab[31mc"]);
+    }
 
     fn names(dir: &Path) -> Vec<String> {
         list(dir, LIST_LIMIT, Order::by(SortBy::Name, false), false).expect("listable").0.into_iter().map(|e| e.name).collect()

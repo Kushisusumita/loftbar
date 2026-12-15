@@ -402,8 +402,9 @@ extern "system" fn surface_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         },
         // What was typed, in whatever layout: for going to an entry by its first letter.
+        // The space bar is passed on too: it looks at an entry without opening it.
         WM_CHAR => {
-            let typed = char::from_u32(wparam.0 as u32).filter(|c| !c.is_control() && !c.is_whitespace());
+            let typed = char::from_u32(wparam.0 as u32).filter(|c| *c == ' ' || (!c.is_control() && !c.is_whitespace()));
             if let Some(typed) = typed.filter(|_| !held().ctrl && !held().alt) {
                 dispatch(Event::Key { window: id, key: Key::Char(typed), mods: held() });
             }

@@ -170,6 +170,7 @@ pub const JA: Strings = Strings {
     choose_icon: "アイコンの選択",
     show_in_explorer: "エクスプローラーで表示",
     copy_path: "パスをコピー",
+    preview: "クイックルック",
     copy: "コピー",
     cut: "切り取り",
     paste: "貼り付け",
